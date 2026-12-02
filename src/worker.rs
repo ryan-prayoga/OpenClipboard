@@ -205,11 +205,12 @@ fn run(path: PathBuf, receiver: mpsc::Receiver<Work>) {
     const EXPIRY_INTERVAL: Duration = Duration::from_secs(60);
     const UNDO_WINDOW: Duration = Duration::from_secs(10);
     let mut next_expiry = Instant::now() + EXPIRY_INTERVAL;
-    let mut undo: Option<(u64, Instant)> = None;
+    // (ticket, deadline, clips deleted in this undo batch)
+    let mut undo: Option<(u64, Instant, usize)> = None;
     let mut delete_ticket = 0u64;
     loop {
         let now = Instant::now();
-        if let Some((ticket, deadline)) = undo
+        if let Some((ticket, deadline, _)) = undo
             && now >= deadline
         {
             undo = None;
@@ -227,7 +228,7 @@ fn run(path: PathBuf, receiver: mpsc::Receiver<Work>) {
             next_expiry = now + EXPIRY_INTERVAL;
         }
         let deadline = undo
-            .map(|(_, deadline)| deadline)
+            .map(|(_, deadline, _)| deadline)
             .into_iter()
             .chain(history.has_retention_limit().then_some(next_expiry))
             .min();
@@ -250,15 +251,22 @@ fn run(path: PathBuf, receiver: mpsc::Receiver<Work>) {
                 .map(|_| emit(json!({"kind":"changed"}))),
             Work::Request(Request::DeleteMany { ids }) => history.delete(&ids).map(|count| {
                 if count > 0 {
-                    delete_ticket += 1;
-                    undo = Some((delete_ticket, Instant::now() + UNDO_WINDOW));
-                    emit(json!({"kind":"deleted", "ticket":delete_ticket, "count":count}));
+                    // Deletes inside an open undo window join the same batch and ticket.
+                    let (ticket, total) = match undo {
+                        Some((ticket, _, total)) => (ticket, total + count),
+                        None => {
+                            delete_ticket += 1;
+                            (delete_ticket, count)
+                        }
+                    };
+                    undo = Some((ticket, Instant::now() + UNDO_WINDOW, total));
+                    emit(json!({"kind":"deleted", "ticket":ticket, "count":total}));
                     emit(json!({"kind":"changed"}));
                 }
             }),
             Work::Request(Request::UndoDelete { ticket }) => {
                 let restored = if undo
-                    .is_some_and(|(active, deadline)| active == ticket && Instant::now() < deadline)
+                    .is_some_and(|(active, deadline, _)| active == ticket && Instant::now() < deadline)
                 {
                     history.undo_delete()
                 } else {
@@ -279,7 +287,7 @@ fn run(path: PathBuf, receiver: mpsc::Receiver<Work>) {
                 Ok(())
             }
             Work::Request(Request::Clear { all }) => history.clear(all).and_then(|()| {
-                if let Some((ticket, _)) = undo.take() {
+                if let Some((ticket, _, _)) = undo.take() {
                     history.discard_delete()?;
                     emit(json!({"kind":"undo_expired", "ticket":ticket}));
                 }

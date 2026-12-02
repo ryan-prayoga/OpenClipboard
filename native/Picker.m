@@ -258,6 +258,9 @@ static const NSUInteger CatalogPrefetchRows = 12;
 @property(nonatomic) uint64_t undoTicket;
 @property(nonatomic) BOOL undoPending;
 @property(nonatomic) NSUInteger undoCount;
+// Clips in a collection need a second Delete press; this is the set awaiting that confirmation.
+@property(nonatomic, copy) NSSet<NSNumber *> *pendingDeleteIDs;
+@property(nonatomic) uint64_t deleteConfirmTicket;
 @property(nonatomic, strong) OCResults *results;
 @property(nonatomic, strong) NSScrollView *scroll;
 @property(nonatomic, strong) NSPopover *preview;
@@ -1668,10 +1671,36 @@ static const NSUInteger CatalogPrefetchRows = 12;
     OCResults *results = self.activeResults;
     if (!results.selectedIndexes.count) return;
     NSMutableArray<NSNumber *> *identifiers = [NSMutableArray arrayWithCapacity:results.selectedIndexes.count];
+    __block NSUInteger protectedCount = 0;
     [results.selectedIndexes enumerateIndexesUsingBlock:^(NSUInteger index, __unused BOOL *stop) {
-        if (index < results.rows.count) [identifiers addObject:results.rows[index][@"id"]];
+        if (index >= results.rows.count) return;
+        NSDictionary *row = results.rows[index];
+        [identifiers addObject:row[@"id"]];
+        if ([row[@"collections"] count]) protectedCount++;
     }];
     if (!identifiers.count) return;
+    if (protectedCount) {
+        // Clips that live in a collection are only deleted by a second Delete on the same selection.
+        NSSet<NSNumber *> *selection = [NSSet setWithArray:identifiers];
+        if (![selection isEqualToSet:self.pendingDeleteIDs]) {
+            self.pendingDeleteIDs = selection;
+            uint64_t ticket = ++self.deleteConfirmTicket;
+            __weak OCPicker *weakSelf = self;
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 6 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+                OCPicker *picker = weakSelf;
+                if (picker && picker.deleteConfirmTicket == ticket) picker.pendingDeleteIDs = nil;
+            });
+            [self setWarning:protectedCount == 1
+                ? OCText(@"Klip ada di koleksi. Tekan Delete lagi untuk menghapus.",
+                         @"Clip is in a collection. Press Delete again to remove it.")
+                : [NSString stringWithFormat:OCText(@"%lu klip ada di koleksi. Tekan Delete lagi untuk menghapus.",
+                                                    @"%lu clips are in collections. Press Delete again to remove them."),
+                    (unsigned long)protectedCount]];
+            return;
+        }
+    }
+    self.pendingDeleteIDs = nil;
+    self.deleteConfirmTicket++;
     [self clearPreview];
     [self sendAction:@{@"action":@"delete_many",@"ids":identifiers}];
 }

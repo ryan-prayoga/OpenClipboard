@@ -421,10 +421,9 @@ impl History {
         let transaction = self.disk.transaction()?;
         transaction.execute_batch(
             "CREATE TEMP TABLE IF NOT EXISTS deleted_clips AS SELECT * FROM clips WHERE 0;
-             CREATE TEMP TABLE IF NOT EXISTS deleted_memberships AS SELECT * FROM memberships WHERE 0;
-             DELETE FROM deleted_clips;
-             DELETE FROM deleted_memberships;",
+             CREATE TEMP TABLE IF NOT EXISTS deleted_memberships AS SELECT * FROM memberships WHERE 0;",
         )?;
+        // Rows accumulate until the undo window closes, so rapid deletes restore together.
         let mut count = 0;
         {
             let mut clip =
@@ -688,6 +687,21 @@ mod tests {
             history.payload(second).ok().unwrap()[0].data,
             before_second[0].data
         );
+    }
+
+    #[test]
+    fn consecutive_deletes_undo_together() {
+        let mut history = history();
+        let ids: Vec<i64> = (0..5)
+            .map(|index| add(&mut history, &format!("Clip {index}")))
+            .collect();
+        for id in &ids {
+            assert_eq!(history.delete(&[*id]).ok(), Some(1));
+        }
+        assert!(history.catalog("", "", 0).ok().unwrap().clips.is_empty());
+
+        history.undo_delete().ok().unwrap();
+        assert_eq!(history.catalog("", "", 0).ok().unwrap().clips.len(), 5);
     }
 
     #[test]
