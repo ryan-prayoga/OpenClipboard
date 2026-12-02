@@ -157,6 +157,39 @@ static NSColor *Swatch(NSString *hex) {
                                blue:(value & 255) / 255.0 alpha:1];
 }
 
+static CGFloat const CollectionDotSize = 7;
+static CGFloat const CollectionDotGap = 3;
+static NSUInteger const CollectionDotLimit = 3;
+
+// Colors of the collections a clip belongs to, in collection order.
+static NSArray<NSColor *> *CollectionColors(NSDictionary *entry, NSDictionary<NSNumber *, NSDictionary *> *info) {
+    NSMutableArray<NSColor *> *colors = [NSMutableArray array];
+    for (NSNumber *identifier in entry[@"collections"]) {
+        NSColor *color = info[identifier][@"color"];
+        if (color) [colors addObject:color];
+    }
+    return colors;
+}
+
+static CGFloat CollectionDotsWidth(NSArray<NSColor *> *colors) {
+    NSUInteger shown = MIN(colors.count, CollectionDotLimit);
+    return shown ? shown*CollectionDotSize + (shown-1)*CollectionDotGap : 0;
+}
+
+// Draws the dots right-aligned to `right`, one per collection.
+static void DrawCollectionDots(NSArray<NSColor *> *colors, CGFloat right, CGFloat top) {
+    CGFloat x = right - CollectionDotSize;
+    for (NSUInteger index = 0; index < MIN(colors.count, CollectionDotLimit); index++) {
+        NSBezierPath *dot = [NSBezierPath bezierPathWithOvalInRect:NSMakeRect(x,top,CollectionDotSize,CollectionDotSize)];
+        [colors[index] setFill];
+        [dot fill];
+        [[NSColor.labelColor colorWithAlphaComponent:0.28] setStroke];
+        dot.lineWidth = 0.5;
+        [dot stroke];
+        x -= CollectionDotSize + CollectionDotGap;
+    }
+}
+
 @interface OCRowAccessibility : NSAccessibilityElement
 @property(nonatomic, weak) OCResults *results;
 @property(nonatomic) NSInteger index;
@@ -235,6 +268,12 @@ static NSColor *Swatch(NSString *hex) {
 - (BOOL)acceptsFirstResponder { return YES; }
 - (BOOL)acceptsFirstMouse:(NSEvent *)event { return YES; }
 - (BOOL)mouseDownCanMoveWindow { return NO; }
+
+- (void)setCollectionInfo:(NSDictionary<NSNumber *, NSDictionary *> *)collectionInfo {
+    if ([_collectionInfo isEqualToDictionary:collectionInfo]) return;
+    _collectionInfo = [collectionInfo copy];
+    [self setNeedsDisplay:YES];
+}
 
 - (void)setRows:(NSArray<NSDictionary *> *)rows {
     _rows = [rows copy];
@@ -541,12 +580,12 @@ static NSColor *Swatch(NSString *hex) {
     if (count) detail = [NSString stringWithFormat:@"%@ · %@",count,detail];
     DrawText(detail,NSMakeRect(textLeft,center+2,textWidth,16),11.5,
              NSFontWeightMedium,Secondary());
-    CGFloat timeTop = pinned ? center-15 : center-7;
+    NSArray<NSColor *> *dots = CollectionColors(entry,self.collectionInfo);
+    CGFloat timeTop = pinned || dots.count ? center-15 : center-7;
     NSRect timeRect = NSMakeRect(right-56,timeTop,56,16);
-    if (pinned) {
-        CGFloat pinTop = NSMaxY(timeRect)+3;
-        DrawImage(Symbol(@"pin"),NSMakeRect(right-11,pinTop,11,11));
-    }
+    CGFloat markTop = NSMaxY(timeRect)+3;
+    if (pinned) DrawImage(Symbol(@"pin"),NSMakeRect(right-11,markTop,11,11));
+    if (dots.count) DrawCollectionDots(dots,pinned ? right-16 : right,markTop+2);
     NSMutableParagraphStyle *align = [NSMutableParagraphStyle new];
     align.alignment = NSTextAlignmentRight;
     [ActivityTime(entry[@"last_used"]) drawInRect:timeRect
@@ -562,9 +601,12 @@ static NSColor *Swatch(NSString *hex) {
     [[tint colorWithAlphaComponent:0.17] setFill];
     [Rounded(tile,8) fill];
     DrawImage(SymbolTinted(KindIcon(kind),tint),NSInsetRect(tile,6,6));
-    DrawText(KindLabel(kind),NSMakeRect(left+35,top+15,right-left-57,18),12,
+    NSArray<NSColor *> *dots = CollectionColors(entry,self.collectionInfo);
+    CGFloat dotsWidth = CollectionDotsWidth(dots);
+    DrawText(KindLabel(kind),NSMakeRect(left+35,top+15,MAX(0,right-left-57-(dots.count ? dotsWidth+6 : 0)),18),12,
              NSFontWeightSemibold,NSColor.labelColor);
     if (pinned) DrawImage(Symbol(@"pin"),NSMakeRect(right-13,top+16,13,13));
+    if (dots.count) DrawCollectionDots(dots,pinned ? right-19 : right,top+19);
 
     NSRect body = NSMakeRect(left,top+46,right-left,PreviewHeight);
     NSBezierPath *preview = Rounded(body,11);
@@ -769,6 +811,15 @@ static NSColor *Swatch(NSString *hex) {
             [entry[@"pinned"] boolValue] ? OCText(@", disematkan", @", pinned") : @"", ActivityTime(entry[@"last_used"])];
         NSString *count = EntryCharacterCount(entry);
         if (count) label = [label stringByAppendingFormat:@", %@",count];
+        NSMutableArray<NSString *> *collectionNames = [NSMutableArray array];
+        for (NSNumber *identifier in entry[@"collections"]) {
+            NSString *name = self.collectionInfo[identifier][@"name"];
+            if (name.length) [collectionNames addObject:name];
+        }
+        if (collectionNames.count) {
+            label = [label stringByAppendingFormat:OCText(@", di koleksi %@", @", in collection %@"),
+                [collectionNames componentsJoinedByString:@", "]];
+        }
         NSRect screen = [self.window convertRectToScreen:[self convertRect:rect toView:nil]];
         OCRowAccessibility *item = [OCRowAccessibility accessibilityElementWithRole:NSAccessibilityButtonRole
                 frame:screen label:label parent:self];

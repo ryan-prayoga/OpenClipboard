@@ -789,6 +789,13 @@ static const NSUInteger CatalogPrefetchRows = 12;
         NSArray *nextCollections = catalog[@"collections"] ?: @[];
         self.collections = nextCollections;
         self.tabs.collections = nextCollections;
+        NSMutableDictionary<NSNumber *, NSDictionary *> *info = [NSMutableDictionary dictionaryWithCapacity:nextCollections.count];
+        for (NSDictionary *collection in nextCollections) {
+            NSNumber *identifier = collection[@"id"];
+            info[identifier] = @{@"color":OCTabColor(collection[@"color"],identifier.longLongValue),
+                                 @"name":collection[@"name"] ?: @""};
+        }
+        self.results.collectionInfo = info;
         if (self.activeTab && ![self collectionRowForID:self.activeTab]) {
             [self selectTab:0];
             return;

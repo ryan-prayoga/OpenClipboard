@@ -15,6 +15,8 @@ typedef NS_ENUM(NSUInteger, OCResultAction) {
 @property(nonatomic) BOOL preparingDrag;
 @property(nonatomic, copy) NSArray<NSDictionary *> *rows;
 @property(nonatomic, strong) NSMutableDictionary<NSNumber *, NSImage *> *images;
+// Collection id -> @{@"color": NSColor, @"name": NSString}; marks clips that already live in a collection.
+@property(nonatomic, copy) NSDictionary<NSNumber *, NSDictionary *> *collectionInfo;
 @property(nonatomic) NSInteger selected;
 @property(nonatomic, copy, readonly) NSIndexSet *selectedIndexes;
 - (void)showEmptyTitle:(NSString *)title detail:(NSString *)detail symbol:(NSString *)symbol announce:(BOOL)announce;
