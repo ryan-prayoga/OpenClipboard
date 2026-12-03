@@ -111,6 +111,9 @@ dan kunci privat, dikodekan Base64) dan `OPENCLIPBOARD_DEVELOPER_ID_PASSWORD`
 Team ID Apple. Untuk notarization, siapkan profil `notarytool` di runner dan atur
 `OPENCLIPBOARD_NOTARY_PROFILE`. Pengguna yang beralih dari build ad hoc mungkin
 perlu memberi izin Accessibility sekali setelah memasang build Developer ID pertama.
+Tanpa secret sertifikat, workflow menandatangani build secara ad hoc dan menampilkan
+peringatan. Rilis tetap terbit, tetapi macOS dapat meminta izin Accessibility lagi
+setelah pembaruan.
 
 Untuk Mac pengembangan dengan identitas **OpenClipboard Local Code Signing** di
 Rantai Kunci, jalankan `./scripts/install-local.sh` dari checkout versi yang ingin
