@@ -16,6 +16,9 @@ OPENCLIPBOARD_LOCAL_SIGNING=1 OPENCLIPBOARD_SIGNING_IDENTITY="$identity" ./scrip
 requirement="identifier \"dev.ryanprayoga.openclipboard\" and certificate leaf = H\"$identity\""
 mkdir -p "$HOME/Applications"
 stage=$(mktemp -d "$HOME/Applications/.openclipboard-local-update.XXXXXXXX")
+# Remove the staging folder on any exit, unless it still holds the previous app
+# because a failed install could not put it back. That copy is kept for recovery.
+trap 'if [ ! -d "$stage/previous.app" ]; then rm -rf -- "$stage"; fi' EXIT
 staged="$stage/OpenClipboard.app"
 ditto dist/OpenClipboard.app "$staged"
 codesign --verify --strict -R="$requirement" "$staged"
@@ -43,3 +46,4 @@ if ! mv "$staged" "$app" || ! open "$app"; then
     exit 1
 fi
 codesign --verify --strict -R="$requirement" "$app"
+rm -rf -- "$stage"
