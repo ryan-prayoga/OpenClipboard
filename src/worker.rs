@@ -270,9 +270,9 @@ fn run(path: PathBuf, receiver: mpsc::Receiver<Work>) {
                 }
             }),
             Work::Request(Request::UndoDelete { ticket }) => {
-                let restored = if undo
-                    .is_some_and(|(active, deadline, _)| active == ticket && Instant::now() < deadline)
-                {
+                let restored = if undo.is_some_and(|(active, deadline, _)| {
+                    active == ticket && Instant::now() < deadline
+                }) {
                     history.undo_delete()
                 } else {
                     Err(Error::UndoUnavailable)
