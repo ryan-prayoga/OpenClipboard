@@ -260,7 +260,12 @@ fn run(path: PathBuf, receiver: mpsc::Receiver<Work>) {
                         }
                     };
                     undo = Some((ticket, Instant::now() + UNDO_WINDOW, total));
-                    emit(json!({"kind":"deleted", "ticket":ticket, "count":total}));
+                    emit(json!({
+                        "kind":"deleted",
+                        "ticket":ticket,
+                        "count":total,
+                        "window_ms":UNDO_WINDOW.as_millis() as u64,
+                    }));
                     emit(json!({"kind":"changed"}));
                 }
             }),

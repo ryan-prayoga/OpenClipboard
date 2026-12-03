@@ -12,14 +12,22 @@ const CGFloat OCToolbarHeight = 36;
 static const CGFloat OCToolbarRadius = 11;
 
 @interface OCToolbarCapsule : NSView
+@property(nonatomic) CGFloat radius;
 @end
 
 @implementation OCToolbarCapsule
+- (instancetype)initWithFrame:(NSRect)frame {
+    self = [super initWithFrame:frame];
+    if (self) _radius = OCToolbarRadius;
+    return self;
+}
+
 - (void)drawRect:(NSRect)dirtyRect {
     BOOL dark = [[self.effectiveAppearance bestMatchFromAppearancesWithNames:
         @[NSAppearanceNameAqua,NSAppearanceNameDarkAqua]] isEqualToString:NSAppearanceNameDarkAqua];
     NSRect frame = NSInsetRect(self.bounds, 0.5, 0.5);
-    NSBezierPath *shape = [NSBezierPath bezierPathWithRoundedRect:frame xRadius:OCToolbarRadius yRadius:OCToolbarRadius];
+    CGFloat radius = MIN(self.radius, NSHeight(frame) / 2);
+    NSBezierPath *shape = [NSBezierPath bezierPathWithRoundedRect:frame xRadius:radius yRadius:radius];
     NSColor *fill = [NSColor.whiteColor colorWithAlphaComponent:dark ? 0.085 : 0.40];
     BOOL contrast = NSWorkspace.sharedWorkspace.accessibilityDisplayShouldIncreaseContrast;
     NSColor *outline = [(dark ? NSColor.whiteColor : NSColor.blackColor)
@@ -38,27 +46,37 @@ NSView *OCToolbarSurface(NSRect frame, NSView *parent) {
     return surface;
 }
 
-NSPopUpButton *OCGlassPopup(NSRect frame, NSView *parent) {
+NSView *OCGlassSurface(NSRect frame, NSView *parent, CGFloat radius, NSView **content) {
     NSView *surface = nil;
-    NSView *content = [[NSView alloc] initWithFrame:NSMakeRect(0,0,NSWidth(frame),NSHeight(frame))];
+    NSView *inner = [[NSView alloc] initWithFrame:NSMakeRect(0,0,NSWidth(frame),NSHeight(frame))];
     if (@available(macOS 26.0, *)) {
         if ([NSUserDefaults.standardUserDefaults boolForKey:OCLiquidGlassPreference]) {
             NSGlassEffectView *glass = [[NSGlassEffectView alloc] initWithFrame:frame];
-            glass.cornerRadius = OCToolbarRadius;
+            glass.cornerRadius = radius;
 #if __MAC_OS_X_VERSION_MAX_ALLOWED >= 270000
             if (@available(macOS 27.0, *)) {
                 glass.effectIsInteractive = YES;
             }
 #endif
-            glass.contentView = content;
+            glass.contentView = inner;
             [parent addSubview:glass];
             surface = glass;
         }
     }
     if (!surface) {
-        surface = OCToolbarSurface(frame, parent);
-        [surface addSubview:content];
+        OCToolbarCapsule *capsule = [[OCToolbarCapsule alloc] initWithFrame:frame];
+        capsule.radius = radius;
+        [parent addSubview:capsule];
+        [capsule addSubview:inner];
+        surface = capsule;
     }
+    if (content) *content = inner;
+    return surface;
+}
+
+NSPopUpButton *OCGlassPopup(NSRect frame, NSView *parent) {
+    NSView *content = nil;
+    OCGlassSurface(frame, parent, OCToolbarRadius, &content);
 
     NSPopUpButton *button = [[NSPopUpButton alloc] initWithFrame:NSInsetRect(content.bounds,10,0) pullsDown:NO];
     button.controlSize = NSControlSizeLarge;

@@ -240,6 +240,172 @@ typedef NS_ENUM(NSInteger, OCPayloadMode) { OCIdle, OCPaste, OCPreview };
 }
 @end
 
+// Ring that drains over the undo window, with the whole seconds left in its centre.
+// The ring drains smoothly on the GPU; only the digit is updated from a timer.
+static const CGFloat UndoCountdownSize = 20;
+static const CGFloat UndoPillHeight = 26;
+static const NSTimeInterval UndoUrgentSeconds = 3;
+
+@interface OCUndoCountdown : NSView
+- (void)runUntil:(NSTimeInterval)deadline window:(NSTimeInterval)window;
+- (void)stop;
+@end
+
+@implementation OCUndoCountdown {
+    CAShapeLayer *_track;
+    CAShapeLayer *_ring;
+    NSTextField *_digits;
+    NSTimer *_timer;
+    NSTimeInterval _deadline;
+    NSTimeInterval _window;
+    NSInteger _shownSeconds;
+    BOOL _urgent;
+}
+
+- (instancetype)initWithFrame:(NSRect)frame {
+    self = [super initWithFrame:frame];
+    if (!self) return nil;
+    self.wantsLayer = YES;
+    _track = [CAShapeLayer layer];
+    _ring = [CAShapeLayer layer];
+    for (CAShapeLayer *layer in @[_track, _ring]) {
+        layer.fillColor = nil;
+        layer.lineWidth = 2;
+        layer.lineCap = kCALineCapRound;
+        layer.contentsScale = NSScreen.mainScreen.backingScaleFactor;
+        [self.layer addSublayer:layer];
+    }
+    _digits = OCLabel(@"", 9, NSFontWeightSemibold);
+    _digits.font = [NSFont monospacedDigitSystemFontOfSize:9 weight:NSFontWeightSemibold];
+    _digits.alignment = NSTextAlignmentCenter;
+    _digits.lineBreakMode = NSLineBreakByClipping;
+    _digits.cell.truncatesLastVisibleLine = NO;
+    [self addSubview:_digits];
+    _shownSeconds = -1;
+    [self setAccessibilityElement:NO];
+    return self;
+}
+
+- (BOOL)isFlipped { return NO; }
+
+// The ring sits on the Undo button's leading edge; clicks on it belong to the button.
+- (NSView *)hitTest:(NSPoint)point { return nil; }
+
+- (void)layout {
+    [super layout];
+    NSRect bounds = self.bounds;
+    CGFloat inset = _ring.lineWidth / 2;
+    CGRect circle = CGRectInset(NSRectToCGRect(bounds), inset, inset);
+    CGFloat radius = CGRectGetWidth(circle) / 2;
+    CGPoint centre = CGPointMake(CGRectGetMidX(circle), CGRectGetMidY(circle));
+    // Starts at twelve o'clock and runs clockwise, so draining retreats counter-clockwise.
+    CGMutablePathRef path = CGPathCreateMutable();
+    CGPathAddArc(path, NULL, centre.x, centre.y, radius, M_PI_2, M_PI_2 - 2 * M_PI, true);
+    for (CAShapeLayer *layer in @[_track, _ring]) {
+        layer.frame = NSRectToCGRect(bounds);
+        layer.path = path;
+    }
+    CGPathRelease(path);
+    CGFloat height = 12;
+    // The text cell pads both sides, so let the label overhang the ring to keep "10" whole.
+    _digits.frame = NSMakeRect(-4, round((NSHeight(bounds) - height) / 2), NSWidth(bounds) + 8, height);
+}
+
+- (void)viewDidChangeEffectiveAppearance {
+    [super viewDidChangeEffectiveAppearance];
+    [self applyColors];
+}
+
+- (void)viewDidChangeBackingProperties {
+    [super viewDidChangeBackingProperties];
+    CGFloat scale = self.window.backingScaleFactor ?: 2;
+    _track.contentsScale = scale;
+    _ring.contentsScale = scale;
+}
+
+- (void)applyColors {
+    NSColor *accent = _urgent ? NSColor.systemOrangeColor : NSColor.controlAccentColor;
+    [self.effectiveAppearance performAsCurrentDrawingAppearance:^{
+        [CATransaction begin];
+        [CATransaction setDisableActions:YES];
+        self->_track.strokeColor = [NSColor.tertiaryLabelColor colorWithAlphaComponent:0.35].CGColor;
+        self->_ring.strokeColor = accent.CGColor;
+        [CATransaction commit];
+    }];
+    _digits.textColor = _urgent ? NSColor.systemOrangeColor : NSColor.secondaryLabelColor;
+}
+
+- (void)runUntil:(NSTimeInterval)deadline window:(NSTimeInterval)window {
+    if (deadline == _deadline && _timer) return;
+    [self stop];
+    _deadline = deadline;
+    _window = MAX(window, 0.1);
+    _shownSeconds = -1;
+    [self layoutSubtreeIfNeeded];
+
+    NSTimeInterval remaining = MAX(0, deadline - NSProcessInfo.processInfo.systemUptime);
+    CGFloat fraction = (CGFloat)MIN(1, remaining / _window);
+    [_ring removeAnimationForKey:@"drain"];
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    _ring.strokeEnd = 0;
+    [CATransaction commit];
+    if (NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion) {
+        // Without motion, the ring steps once per second together with the digit.
+        _ring.strokeEnd = fraction;
+    } else if (remaining > 0) {
+        CABasicAnimation *drain = [CABasicAnimation animationWithKeyPath:@"strokeEnd"];
+        drain.fromValue = @(fraction);
+        drain.toValue = @0;
+        drain.duration = remaining;
+        drain.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionLinear];
+        drain.removedOnCompletion = YES;
+        [_ring addAnimation:drain forKey:@"drain"];
+    }
+    [self tick];
+    __weak OCUndoCountdown *weakSelf = self;
+    _timer = [NSTimer timerWithTimeInterval:0.1 repeats:YES block:^(NSTimer *timer) {
+        OCUndoCountdown *view = weakSelf;
+        if (!view || !view.window) { [timer invalidate]; return; }
+        [view tick];
+    }];
+    _timer.tolerance = 0.03;
+    [NSRunLoop.mainRunLoop addTimer:_timer forMode:NSRunLoopCommonModes];
+}
+
+- (void)tick {
+    NSTimeInterval remaining = MAX(0, _deadline - NSProcessInfo.processInfo.systemUptime);
+    NSInteger seconds = (NSInteger)ceil(remaining);
+    if (seconds == _shownSeconds) return;
+    _shownSeconds = seconds;
+    _digits.stringValue = [NSString stringWithFormat:@"%ld", (long)seconds];
+    if (NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion) {
+        [CATransaction begin];
+        [CATransaction setDisableActions:YES];
+        _ring.strokeEnd = (CGFloat)MIN(1, seconds / _window);
+        [CATransaction commit];
+    }
+    BOOL urgent = seconds <= UndoUrgentSeconds;
+    if (urgent != _urgent) {
+        _urgent = urgent;
+        [self applyColors];
+    }
+}
+
+- (void)stop {
+    [_timer invalidate];
+    _timer = nil;
+    _deadline = 0;
+    [_ring removeAnimationForKey:@"drain"];
+    _urgent = NO;
+    [self applyColors];
+}
+
+- (void)dealloc {
+    [_timer invalidate];
+}
+@end
+
 static const NSUInteger CatalogPageSize = 100;
 static const NSUInteger CatalogPrefetchRows = 12;
 
@@ -258,6 +424,12 @@ static const NSUInteger CatalogPrefetchRows = 12;
 @property(nonatomic) uint64_t undoTicket;
 @property(nonatomic) BOOL undoPending;
 @property(nonatomic) NSUInteger undoCount;
+// System-uptime moment the worker closes the undo window, and that window's length.
+@property(nonatomic) NSTimeInterval undoDeadline;
+@property(nonatomic) NSTimeInterval undoWindow;
+@property(nonatomic, strong) OCUndoCountdown *undoCountdown;
+// Glass (or soft capsule) holding the countdown ring and the Undo button.
+@property(nonatomic, strong) NSView *undoPill;
 // Clips in a collection need a second Delete press; this is the set awaiting that confirmation.
 @property(nonatomic, copy) NSSet<NSNumber *> *pendingDeleteIDs;
 @property(nonatomic) uint64_t deleteConfirmTicket;
@@ -460,11 +632,10 @@ static const NSUInteger CatalogPrefetchRows = 12;
     self.status.frame = NSMakeRect(edge+2,footerY,w-2*edge-2,16);
     [view addSubview:self.status];
 
-    self.undoButton = [self makeUndoButtonIn:view right:w-edge y:footerY-4];
-    self.undoButton.hidden = YES;
+    [self makeUndoPillIn:view right:w-edge+2 y:footerY-5];
     self.status.hidden = YES;
     for (NSView *child in view.subviews) {
-        if (child != self.status && child != self.undoButton) child.autoresizingMask = NSViewMinYMargin;
+        if (child != self.status && child != self.undoPill) child.autoresizingMask = NSViewMinYMargin;
     }
     [self refreshUndoControls];
     [self setMessage:self.recordingStatus];
@@ -638,6 +809,9 @@ static const NSUInteger CatalogPrefetchRows = 12;
     self.scroll = nil;
     self.status = nil;
     self.undoButton = nil;
+    [self.undoCountdown stop];
+    self.undoCountdown = nil;
+    self.undoPill = nil;
     [self.images removeAllObjects];
     [self.requested removeAllObjects];
     if (animate && self.bottom && !NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion) {
@@ -742,6 +916,10 @@ static const NSUInteger CatalogPrefetchRows = 12;
         self.undoTicket = [event[@"ticket"] unsignedLongLongValue];
         self.undoPending = NO;
         self.undoCount = [event[@"count"] unsignedIntegerValue];
+        // Every delete in the window restarts it, so the countdown restarts too.
+        NSNumber *window = event[@"window_ms"];
+        self.undoWindow = window ? window.doubleValue / 1000.0 : 10;
+        self.undoDeadline = NSProcessInfo.processInfo.systemUptime + self.undoWindow;
         [self refreshUndoControls];
         [self setMessage:self.recordingStatus];
         return;
@@ -751,6 +929,7 @@ static const NSUInteger CatalogPrefetchRows = 12;
         self.undoTicket = 0;
         self.undoPending = NO;
         self.undoCount = 0;
+        self.undoDeadline = 0;
         [self refreshUndoControls];
         [self setMessage:[kind isEqualToString:@"delete_undone"] ? OCText(@"Klip dipulihkan.", @"Clips restored.") : self.recordingStatus];
         return;
@@ -906,13 +1085,40 @@ static const NSUInteger CatalogPrefetchRows = 12;
     if (action == OCResultConfirm) [self useSelected:OCPaste];
 }
 
-- (NSButton *)makeUndoButtonIn:(NSView *)view right:(CGFloat)right y:(CGFloat)y {
+// One capsule: countdown ring on the leading edge, "Undo" after it. The whole capsule is the
+// button; a blank leading image reserves the ring's room inside the button's own layout.
+- (void)makeUndoPillIn:(NSView *)view right:(CGFloat)right y:(CGFloat)y {
     NSButton *button = [NSButton buttonWithTitle:OCText(@"Urungkan", @"Undo") target:self action:@selector(undoDelete:)];
-    button.frame = NSMakeRect(right-88,y,88,24);
-    button.controlSize = NSControlSizeSmall;
+    button.bordered = NO;
+    button.font = [NSFont systemFontOfSize:12 weight:NSFontWeightSemibold];
+    button.contentTintColor = NSColor.labelColor;
+    button.image = [[NSImage alloc] initWithSize:NSMakeSize(UndoCountdownSize, 1)];
+    button.imagePosition = NSImageLeading;
+    button.imageHugsTitle = YES;
     button.toolTip = OCText(@"Pulihkan klip yang baru dihapus (⌘Z saat fokus di hasil)", @"Restore deleted clips (⌘Z when results are focused)");
-    [view addSubview:button];
-    return button;
+    [button setAccessibilityLabel:OCText(@"Urungkan hapus", @"Undo delete")];
+    [button sizeToFit];
+    // The ring hugs the capsule's round end (concentric); the label gets a wider trailing margin.
+    CGFloat leading = 3, trailing = 10;
+    CGFloat width = ceil(NSWidth(button.frame)) + leading + trailing;
+
+    NSView *content = nil;
+    NSView *pill = OCGlassSurface(NSMakeRect(right-width,y,width,UndoPillHeight), view, UndoPillHeight/2, &content);
+    pill.hidden = YES;
+    // The button centres its contents, so shift its frame left to make the margins uneven.
+    button.frame = NSMakeRect(0,0,width-(trailing-leading),UndoPillHeight);
+    [content addSubview:button];
+
+    // Centre the ring in the blank image's slot.
+    NSRect slot = [button.cell imageRectForBounds:button.bounds];
+    CGFloat inset = (UndoPillHeight - UndoCountdownSize) / 2;
+    OCUndoCountdown *countdown = [[OCUndoCountdown alloc] initWithFrame:NSMakeRect(
+        round(NSMidX(slot) - UndoCountdownSize/2), inset, UndoCountdownSize, UndoCountdownSize)];
+    [content addSubview:countdown];
+
+    self.undoPill = pill;
+    self.undoButton = button;
+    self.undoCountdown = countdown;
 }
 
 - (void)refreshUndoControls {
@@ -920,10 +1126,16 @@ static const NSUInteger CatalogPrefetchRows = 12;
     NSButton *button = self.undoButton;
     if (!available && button.window.firstResponder == button)
         [button.window makeFirstResponder:self.results.rows.count ? self.results : self.search];
-    BOOL appeared = available && button.hidden;
+    NSView *pill = self.undoPill;
+    BOOL appeared = available && pill.hidden;
+    pill.hidden = !available;
     button.hidden = !available;
     button.enabled = !self.undoPending;
-    if (appeared && self.panel.visible) FadeInFeedback(button);
+    OCUndoCountdown *countdown = self.undoCountdown;
+    countdown.alphaValue = self.undoPending ? 0.4 : 1;
+    if (available) [countdown runUntil:self.undoDeadline window:self.undoWindow];
+    else [countdown stop];
+    if (appeared && self.panel.visible) FadeInFeedback(pill);
     [self updateStatusLayout];
 }
 
@@ -935,10 +1147,10 @@ static const NSUInteger CatalogPrefetchRows = 12;
     label.hidden = !hasText;
     NSRect frame = label.frame;
     CGFloat edge = NSMinX(frame)-2;
-    frame.size.width = MAX(0,NSWidth(label.superview.bounds)-2*edge-2-(self.undoButton.hidden ? 0 : 96));
+    frame.size.width = MAX(0,NSWidth(label.superview.bounds)-2*edge-2-(self.undoPill.hidden ? 0 : NSWidth(self.undoPill.frame)+8));
     label.frame = frame;
     if (appeared && self.panel.visible) FadeInFeedback(label);
-    [self updateFooterSpace:hasText || !self.undoButton.hidden];
+    [self updateFooterSpace:hasText || !self.undoPill.hidden];
 }
 
 - (void)updateFooterSpace:(BOOL)visible {
