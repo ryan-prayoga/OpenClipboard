@@ -156,11 +156,12 @@ impl History {
             drop((select, update));
             transaction.commit()?;
         }
-        // Keep catalog metadata on small index pages, away from image payloads.
+        // Read catalog metadata and storage totals without scanning image payload pages.
         disk.execute_batch(
             "CREATE INDEX IF NOT EXISTS clips_catalog_order ON clips
              (MAX(copied,COALESCE(pasted,copied)) DESC, id DESC,
               kind, title, copied, pinned, width, height, color, pasted, character_count);
+             CREATE INDEX IF NOT EXISTS clips_storage_bytes ON clips(bytes);
              DROP INDEX IF EXISTS clips_catalog;",
         )?;
         Ok(Self {
@@ -537,11 +538,11 @@ fn bytes_of(parts: &[Part]) -> usize {
 }
 
 fn disk_usage(disk: &Connection) -> Result<usize> {
-    Ok(
-        disk.query_row("SELECT COALESCE(SUM(bytes),0) FROM clips", [], |row| {
-            row.get(0)
-        })?,
-    )
+    Ok(disk.query_row(
+        "SELECT COALESCE(SUM(bytes),0) FROM clips INDEXED BY clips_storage_bytes",
+        [],
+        |row| row.get(0),
+    )?)
 }
 
 fn trim(transaction: &Transaction<'_>, added: Option<i64>) -> Result<()> {
