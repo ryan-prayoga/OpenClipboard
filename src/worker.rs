@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::clip::{IMAGE_LIMIT, Part, TEXT_LIMIT, Thumbnail};
+use crate::clip::{IMAGE_LIMIT, Part, TEXT_LIMIT, Thumbnail, is_image_type};
 use crate::history::{Error, History};
 
 #[repr(C)]
@@ -159,7 +159,7 @@ unsafe extern "C" fn oc_capture(
         if bytes > IMAGE_LIMIT {
             return CaptureResult::Rejected;
         }
-        image |= matches!(mime.as_str(), "public.png" | "public.tiff");
+        image |= is_image_type(&mime);
         accepted.push((part, mime));
     }
     if !image && bytes > TEXT_LIMIT {

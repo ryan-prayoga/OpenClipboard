@@ -4,6 +4,13 @@ pub(crate) const TEXT_LIMIT: usize = 1024 * 1024;
 pub(crate) const IMAGE_LIMIT: usize = 25 * 1024 * 1024;
 pub(crate) const DISK_LIMIT: usize = 256 * 1024 * 1024;
 
+pub(crate) fn is_image_type(mime: &str) -> bool {
+    matches!(
+        mime,
+        "public.png" | "public.tiff" | "public.jpeg" | "public.heic" | "public.heif"
+    )
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub(crate) struct Part {
     pub item: usize,
@@ -67,7 +74,7 @@ pub(crate) struct Thumbnail {
 
 impl Part {
     pub fn image(&self) -> bool {
-        matches!(self.mime.as_str(), "public.png" | "public.tiff")
+        is_image_type(&self.mime)
     }
 
     pub fn text(&self) -> Option<String> {

@@ -1504,7 +1504,7 @@ static const NSUInteger CatalogPrefetchRows = 12;
             text = [[NSString alloc] initWithData:bytes encoding:NSUTF8StringEncoding];
         if (!text && [type hasPrefix:@"public.utf16"])
             text = [[NSString alloc] initWithData:bytes encoding:NSUTF16StringEncoding];
-        if (!image && ([type isEqualToString:NSPasteboardTypePNG] || [type isEqualToString:NSPasteboardTypeTIFF]))
+        if (!image && [OCImagePasteboardTypes() containsObject:type])
             image = [[NSImage alloc] initWithData:bytes];
     }
     if (image) {

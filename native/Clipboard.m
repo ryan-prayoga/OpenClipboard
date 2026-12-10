@@ -7,6 +7,7 @@
 static NSString *const OCSource = @"org.nspasteboard.source";
 static NSString *const OCConcealed = @"org.nspasteboard.ConcealedType";
 static NSString *const OCOwnWrite = @"dev.ryanprayoga.openclipboard.restore";
+static NSString *const OCPhotosAsset = @"com.apple.photos.object-reference.asset";
 static const NSUInteger ImageLimit = 25 * 1024 * 1024;
 static const NSTimeInterval PollInterval = 0.125;
 static const NSTimeInterval RetryWindow = 3.0;
@@ -33,12 +34,21 @@ static NSSet<NSString *> *IgnoredTypes(void) {
     return types;
 }
 
+NSArray<NSPasteboardType> *OCImagePasteboardTypes(void) {
+    static NSArray<NSPasteboardType> *types;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        types = @[NSPasteboardTypePNG, NSPasteboardTypeTIFF, @"public.jpeg", @"public.heic", @"public.heif"];
+    });
+    return types;
+}
+
 static NSSet<NSString *> *SupportedTypes(void) {
     static NSSet<NSString *> *types;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
-        types = [NSSet setWithArray:@[NSPasteboardTypeString, NSPasteboardTypeURL,
-            NSPasteboardTypePNG, NSPasteboardTypeTIFF, NSPasteboardTypeColor,
+        types = [[NSSet setWithArray:OCImagePasteboardTypes()] setByAddingObjectsFromArray:@[
+            NSPasteboardTypeString, NSPasteboardTypeURL, NSPasteboardTypeColor,
             @"public.utf16-external-plain-text", @"public.utf16-plain-text"]];
     });
     return types;
@@ -374,8 +384,11 @@ BOOL OCPostPaste(pid_t destination, NSInteger version) {
         return;
     }
     for (NSPasteboardItem *item in items) {
+        // Photos supplies an inline image alongside a file reference. Capture only the inline data.
+        if ([item.types containsObject:NSPasteboardTypeFileURL] &&
+            !([item.types containsObject:OCPhotosAsset] && [item availableTypeFromArray:OCImagePasteboardTypes()])) return;
         for (NSString *type in item.types) {
-            if ([IgnoredTypes() containsObject:type] || [type isEqualToString:NSPasteboardTypeFileURL]) return;
+            if ([IgnoredTypes() containsObject:type]) return;
         }
         if (excluded.count && [item.types containsObject:OCSource]) {
             NSString *source = [item stringForType:OCSource];

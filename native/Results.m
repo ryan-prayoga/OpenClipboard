@@ -37,13 +37,17 @@ static NSURL *DragImageDirectory(void) {
 }
 
 static void AddDragFile(NSPasteboardItem *item, NSUInteger number, NSURL **directory) {
-    NSData *png = [item dataForType:NSPasteboardTypePNG];
-    if (!png.length) {
-        NSData *tiff = [item dataForType:NSPasteboardTypeTIFF];
-        if (tiff.length) {
-            NSBitmapImageRep *image = [[NSBitmapImageRep alloc] initWithData:tiff];
+    NSData *png = nil;
+    for (NSPasteboardType type in OCImagePasteboardTypes()) {
+        NSData *bytes = [item dataForType:type];
+        if (!bytes.length) continue;
+        if ([type isEqualToString:NSPasteboardTypePNG]) {
+            png = bytes;
+        } else {
+            NSBitmapImageRep *image = [[NSBitmapImageRep alloc] initWithData:bytes];
             png = [image representationUsingType:NSBitmapImageFileTypePNG properties:@{}];
         }
+        if (png.length) break;
     }
     if (!png.length) return;
     if (!*directory) *directory = DragImageDirectory();
