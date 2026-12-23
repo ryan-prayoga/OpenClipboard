@@ -444,6 +444,21 @@ static void DrawCollectionDots(NSArray<NSColor *> *colors, CGFloat right, CGFloa
     [self setNeedsDisplayInRect:row];
 }
 
+- (void)holdRow:(NSInteger)index at:(NSPoint)offset {
+    NSScrollView *scroll = self.enclosingScrollView;
+    NSRect row = [self rowFrame:index];
+    if (NSIsEmptyRect(row) || !scroll) return;
+    self.arrival.value = OCScalar(0);
+    [self moveHighlightAnimated:NO];
+    [self finishScrolling];
+    NSClipView *clip = scroll.contentView;
+    NSRect target = self.visibleRect;
+    target.origin = NSMakePoint(NSMinX(row) - offset.x, NSMinY(row) - offset.y);
+    [clip scrollToPoint:[clip constrainBoundsRect:[clip convertRect:target fromView:self]].origin];
+    [scroll reflectScrolledClipView:clip];
+    self.needsDisplay = YES;
+}
+
 - (void)scrollTo:(NSPoint)origin {
     NSClipView *clip = self.enclosingScrollView.contentView;
     if (!self.scroller.running) {

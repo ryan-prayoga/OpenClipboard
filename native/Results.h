@@ -34,6 +34,8 @@ extern NSPasteboardType const OCClipDragType;
 - (void)layoutRows;
 - (void)scrollBy:(CGFloat)distance;   // one wheel step along the scroll axis
 - (void)finishScrolling;               // jump to where an animated scroll is heading
+// Settles the rows at once, with a row's corner at `offset` from the visible corner.
+- (void)holdRow:(NSInteger)index at:(NSPoint)offset;
 - (void)invalidateClip:(NSNumber *)identifier;
 - (void)extendSelectionTo:(NSInteger)index;
 - (void)toggleSelectionAt:(NSInteger)index;

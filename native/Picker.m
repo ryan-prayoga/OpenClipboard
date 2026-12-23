@@ -1006,12 +1006,26 @@ static const NSUInteger CatalogPrefetchRows = 12;
         emptyTitle:(NSString *)title detail:(NSString *)detail symbol:(NSString *)symbol announce:(BOOL)announce {
     NSNumber *previous = [self selectedIn:result][@"id"];
     BOOL selectedWasVisible = previous && NSIntersectsRect([result rowFrame:result.selected],result.visibleRect);
+    // Where the previewed row sits on screen, so that it can stay there.
+    NSPoint held = NSZeroPoint;
+    if (self.preview.shown) {
+        [result finishScrolling];
+        NSRect row = [result rowFrame:result.selected];
+        held = NSMakePoint(NSMinX(row) - NSMinX(result.visibleRect), NSMinY(row) - NSMinY(result.visibleRect));
+    }
     [result replaceRowsPreservingSelection:rows];
     NSInteger index = result.selected;
     [result showEmptyTitle:title detail:detail symbol:symbol announce:announce];
     [result layoutRows];
     if (index >= 0 && (selectedWasVisible || ![previous isEqual:rows[(NSUInteger)index][@"id"]]))
         [result scrollRowToVisible:index];
+    // New or removed clips move the rows under an open preview.
+    if (self.preview.shown) {
+        if (index >= 0 && [previous isEqual:rows[(NSUInteger)index][@"id"]]) {
+            [result holdRow:index at:held];
+            self.preview.positioningRect = [self previewAnchorIn:result];
+        } else [self clearPreview];
+    }
     NSAccessibilityPostNotification(result, NSAccessibilityLayoutChangedNotification);
 }
 
@@ -1532,8 +1546,14 @@ static const NSUInteger CatalogPrefetchRows = 12;
         NSData *bytes = part[@"data"];
         if (!text && ([type isEqualToString:NSPasteboardTypeString] || [type isEqualToString:NSPasteboardTypeURL]))
             text = [[NSString alloc] initWithData:bytes encoding:NSUTF8StringEncoding];
-        if (!text && [type hasPrefix:@"public.utf16"])
-            text = [[NSString alloc] initWithData:bytes encoding:NSUTF16StringEncoding];
+        if (!text && [type hasPrefix:@"public.utf16"]) {
+            // Without a byte order mark the data is little-endian, as in Part::text on the Rust side.
+            const uint8_t *head = bytes.bytes;
+            BOOL marked = bytes.length >= 2 &&
+                ((head[0] == 0xff && head[1] == 0xfe) || (head[0] == 0xfe && head[1] == 0xff));
+            text = [[NSString alloc] initWithData:bytes
+                encoding:marked ? NSUTF16StringEncoding : NSUTF16LittleEndianStringEncoding];
+        }
         if (!image && [OCImagePasteboardTypes() containsObject:type])
             image = [[NSImage alloc] initWithData:bytes];
     }
@@ -1573,10 +1593,7 @@ static const NSUInteger CatalogPrefetchRows = 12;
         [view addSubview:scroll];
     }
     OCResults *results = self.activeResults;
-    [results finishScrolling];
-    NSRect clipRect = [results rowFrame:results.selected];
-    if (!NSIntersectsRect(clipRect, results.visibleRect)) [results scrollRectToVisible:clipRect];
-    NSRect visibleClip = NSIntersectionRect(clipRect, results.visibleRect);
+    NSRect visibleClip = [self previewAnchorIn:results];
     if (replacing) {
         self.preview.contentViewController = controller;
         self.preview.contentSize = size;
@@ -1591,6 +1608,14 @@ static const NSUInteger CatalogPrefetchRows = 12;
     self.preview.contentSize = size;
     [self.preview showRelativeToRect:visibleClip ofView:results
                       preferredEdge:self.bottom ? NSRectEdgeMaxY : NSRectEdgeMaxX];
+}
+
+// The selected row in view, where the preview points.
+- (NSRect)previewAnchorIn:(OCResults *)results {
+    [results finishScrolling];
+    NSRect row = [results rowFrame:results.selected];
+    if (!NSIntersectsRect(row, results.visibleRect)) [results scrollRectToVisible:row];
+    return NSIntersectionRect(row, results.visibleRect);
 }
 
 - (void)clearPreview {
@@ -1638,6 +1663,15 @@ static const NSUInteger CatalogPrefetchRows = 12;
     BOOL previewPending = self.payloadMode == OCPreview;
     BOOL horizontalArrow = results.horizontal && (key == kVK_LeftArrow || key == kVK_RightArrow);
     NSButton *undoButton = self.undoButton;
+
+    // The popover hands focus to its text view; plain arrows still move through the clips.
+    NSView *previewView = self.preview.contentViewController.view;
+    if (preview && !flags && (key == kVK_UpArrow || key == kVK_DownArrow || horizontalArrow) &&
+        [focused isKindOfClass:NSView.class] && [(NSView *)focused isDescendantOf:previewView] &&
+        [window makeFirstResponder:results]) {
+        focused = results;
+        resultFocused = YES;
+    }
 
     if (self.tabs.editing) {
         // The inline name field owns the keyboard; Return and editing keys reach it untouched.
