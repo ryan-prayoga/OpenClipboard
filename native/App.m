@@ -357,6 +357,9 @@ static void SettingsTitle(NSView *pane, NSString *title) {
     self.picker.prepareClipboardWrite = ^BOOL { return [weakSelf.recorder prepareClipboardWrite]; };
     self.recorder.statusChanged = ^{ [weakSelf refreshRecording]; };
     [self.recorder startTimer];
+    [NSWorkspace.sharedWorkspace.notificationCenter addObserver:self
+        selector:@selector(sourceAppActivated:) name:NSWorkspaceDidActivateApplicationNotification object:nil];
+    [self prepareCaretIn:NSWorkspace.sharedWorkspace.frontmostApplication];
     self.shortcutID = oc_register_shortcut((uint16_t)[defaults integerForKey:ShortcutKey],
                                           (uint8_t)[defaults integerForKey:ShortcutFlags]);
     [self updateShortcutLabel];
@@ -365,6 +368,15 @@ static void SettingsTitle(NSView *pane, NSString *title) {
     if (self.shortcutID < 0 || (!self.launchedAtLogin && ![event paramDescriptorForKeyword:keyAELaunchedAsLogInItem])) {
         [self openFromLaunch];
     }
+}
+
+- (void)sourceAppActivated:(NSNotification *)note {
+    [self prepareCaretIn:note.userInfo[NSWorkspaceApplicationKey]];
+}
+
+// Only the popup near the text cursor needs the caret, so the bottom panel leaves other apps alone.
+- (void)prepareCaretIn:(NSRunningApplication *)application {
+    if (![NSUserDefaults.standardUserDefaults boolForKey:BottomMode]) OCPrepareCaret(application);
 }
 
 - (BOOL)applicationShouldHandleReopen:(NSApplication *)sender hasVisibleWindows:(BOOL)visible {

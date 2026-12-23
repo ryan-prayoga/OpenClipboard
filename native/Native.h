@@ -72,6 +72,7 @@ extern NSString *const OCLiquidGlassPreference;
 BOOL OCSend(NSDictionary *command);
 void OCConfirmClearHistory(NSWindow *window, BOOL all, dispatch_block_t confirm);
 BOOL OCGetCaret(pid_t pid, NSRect *result);
+void OCPrepareCaret(NSRunningApplication *application);
 NSArray<NSPasteboardType> *OCImagePasteboardTypes(void);
 NSArray<NSPasteboardItem *> *OCPasteboardItems(NSArray<NSDictionary *> *parts);
 BOOL OCWriteClipboard(NSArray<NSDictionary *> *parts, NSInteger *version);

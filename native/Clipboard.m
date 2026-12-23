@@ -137,6 +137,37 @@ static CGRect InsertionBounds(AXUIElementRef element, CFIndex index, NSTimeInter
     return CGRectMake(x,CGRectGetMinY(glyph),0,CGRectGetHeight(glyph));
 }
 
+// Web editors often leave AXBoundsForRange empty and only place the insertion point by text marker.
+static CGRect MarkerInsertionBounds(AXUIElementRef element, NSTimeInterval deadline) {
+    id selection = AXAttribute(element,CFSTR("AXSelectedTextMarkerRange"),deadline);
+    if (!selection || CFGetTypeID((__bridge CFTypeRef)selection) != AXTextMarkerRangeGetTypeID() ||
+        !SetCaretTimeout(element,deadline)) return CGRectNull;
+    AXTextMarkerRef end = AXTextMarkerRangeCopyEndMarker((__bridge AXTextMarkerRangeRef)selection);
+    if (!end) return CGRectNull;
+    AXTextMarkerRangeRef insertion = AXTextMarkerRangeCreate(kCFAllocatorDefault,end,end);
+    CFRelease(end);
+    if (!insertion) return CGRectNull;
+    CFTypeRef value = NULL;
+    AXUIElementCopyParameterizedAttributeValue(element,CFSTR("AXBoundsForTextMarkerRange"),insertion,&value);
+    CFRelease(insertion);
+    CGRect rect;
+    if (!ReadAXValue(CFBridgingRelease(value),kAXValueTypeCGRect,&rect) || !ValidTextBounds(rect)) return CGRectNull;
+    // An empty line reports its full width, with the insertion point at the start.
+    rect.size.width = 0;
+    return rect;
+}
+
+static BOOL CaretInField(CGRect caret, CGRect field) {
+    return !CGRectIsNull(caret) && !CGRectIsNull(field) &&
+        CGRectContainsPoint(CGRectInset(field,-8,-8),CGPointMake(CGRectGetMinX(caret),CGRectGetMidY(caret)));
+}
+
+static BOOL SelectionSettable(AXUIElementRef element, NSTimeInterval deadline) {
+    Boolean settable = false;
+    return SetCaretTimeout(element,deadline) &&
+        AXUIElementIsAttributeSettable(element,kAXSelectedTextRangeAttribute,&settable) == kAXErrorSuccess && settable;
+}
+
 static CGRect ElementBounds(AXUIElementRef element, NSTimeInterval deadline) {
     CGRect rect;
     if (ReadAXValue(AXAttribute(element,CFSTR("AXFrame"),deadline),kAXValueTypeCGRect,&rect) &&
@@ -171,18 +202,21 @@ static BOOL LocateFocusedCaret(id focused, NSArray<NSScreen *> *screens, NSRect 
         BOOL textControl = [role isEqual:(__bridge NSString *)kAXTextFieldRole] ||
             [role isEqual:(__bridge NSString *)kAXTextAreaRole] ||
             [role isEqual:(__bridge NSString *)kAXComboBoxRole];
+        // A page that is not being edited still reports a selection at its top left corner.
+        if ([role isEqual:@"AXWebArea"] && !SelectionSettable(element,deadline)) break;
         CFRange selected;
         BOOL hasSelection = ReadAXValue(AXAttribute(element,kAXSelectedTextRangeAttribute,deadline),kAXValueTypeCFRange,&selected) &&
             selected.location >= 0 && selected.length >= 0 && selected.length <= LONG_MAX-selected.location;
         CGRect field = textControl || hasSelection ? ElementBounds(element,deadline) : CGRectNull;
         if (hasSelection) {
+            CGRect marker = MarkerInsertionBounds(element,deadline);
+            if (CaretInField(marker,field) && CaretOnScreen(marker,screens,result)) return YES;
             CGRect caret = InsertionBounds(element,selected.location+selected.length,deadline);
             if (!CGRectIsNull(caret) && !CGRectIsNull(field)) {
                 if (selected.location == 0 && selected.length == 0) {
                     caret.origin.y = MAX(caret.origin.y,CGRectGetMinY(field));
                 }
-                CGPoint midpoint = CGPointMake(CGRectGetMinX(caret),CGRectGetMidY(caret));
-                if (!CGRectContainsPoint(CGRectInset(field,-8,-8),midpoint)) caret = CGRectNull;
+                if (!CaretInField(caret,field)) caret = CGRectNull;
             }
             if (CaretOnScreen(caret,screens,result)) return YES;
         }
@@ -196,6 +230,43 @@ static BOOL LocateFocusedCaret(id focused, NSArray<NSScreen *> *screens, NSRect 
     }
     if (hasFallback) *result = fallback;
     return hasFallback;
+}
+
+static BOOL UsesChromium(NSURL *bundle) {
+    NSFileManager *files = NSFileManager.defaultManager;
+    NSURL *frameworks = [bundle URLByAppendingPathComponent:@"Contents/Frameworks" isDirectory:YES];
+    for (NSString *name in [files contentsOfDirectoryAtPath:frameworks.path error:nil]) {
+        if (![name hasSuffix:@" Framework.framework"]) continue;
+        NSString *resources = [[frameworks.path stringByAppendingPathComponent:name]
+            stringByAppendingPathComponent:@"Resources/chrome_100_percent.pak"];
+        if ([files fileExistsAtPath:resources]) return YES;
+    }
+    return NO;
+}
+
+// Chromium and Electron apps expose no text position until an assistive app asks for it, and
+// they need a moment to build it. Ask when the app becomes active, before the shortcut is pressed.
+void OCPrepareCaret(NSRunningApplication *application) {
+    pid_t pid = application.processIdentifier;
+    NSURL *bundle = application.bundleURL;
+    if (pid <= 0 || pid == getpid() || !bundle || !AXIsProcessTrusted()) return;
+    static dispatch_queue_t queue;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        queue = dispatch_queue_create("dev.ryanprayoga.openclipboard.caret",
+            dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL,QOS_CLASS_UTILITY,0));
+    });
+    dispatch_async(queue, ^{
+        if (!UsesChromium(bundle)) return;
+        AXUIElementRef app = AXUIElementCreateApplication(pid);
+        AXUIElementSetMessagingTimeout(app,0.5);
+        // Electron has its own switch. Browsers only have the one VoiceOver uses, and apply it
+        // even though they report an error.
+        if (AXUIElementSetAttributeValue(app,CFSTR("AXManualAccessibility"),kCFBooleanTrue) != kAXErrorSuccess) {
+            AXUIElementSetAttributeValue(app,CFSTR("AXEnhancedUserInterface"),kCFBooleanTrue);
+        }
+        CFRelease(app);
+    });
 }
 
 BOOL OCGetCaret(pid_t pid, NSRect *result) {

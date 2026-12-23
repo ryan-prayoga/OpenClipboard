@@ -472,6 +472,7 @@ static const NSUInteger CatalogPrefetchRows = 12;
     NSPoint pointer = NSEvent.mouseLocation;
     NSRect caret = NSZeroRect;
     BOOL hasCaret = !bottom && OCGetCaret(self.origin.processIdentifier,&caret);
+    if (!bottom && !hasCaret) OCPrepareCaret(self.origin);
     NSPoint anchor = hasCaret ? caret.origin : pointer;
     NSScreen *screen = ScreenAt(anchor);
     CGFloat screenInset = bottom ? BottomScreenInset : 12;
