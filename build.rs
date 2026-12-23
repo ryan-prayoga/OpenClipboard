@@ -48,6 +48,7 @@ fn main() {
             "native/AccessibilityGuide.m",
             "native/App.m",
             "native/Clipboard.m",
+            "native/Motion.m",
             "native/Picker.m",
             "native/Results.m",
             "native/Tabs.m",

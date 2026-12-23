@@ -233,18 +233,28 @@ impl History {
         after: Option<(i64, i64)>,
         limit: i64,
     ) -> Result<Catalog> {
-        let source = if query.is_empty() {
+        let query = query.to_lowercase();
+        let terms: Vec<&str> = query.split_whitespace().take(SEARCH_TERM_LIMIT).collect();
+        let source = if terms.is_empty() {
             "clips c INDEXED BY clips_catalog_order"
         } else {
             "clips c"
         };
-        let search_filter = if query.is_empty() {
-            ""
-        } else {
-            "AND instr(c.search,?1)>0"
-        };
+        // Every word has to match, in any order. Image clips have no text of their own.
+        let search_filter: String = terms
+            .iter()
+            .enumerate()
+            .map(|(index, term)| {
+                let images = if names_images(term) {
+                    " OR c.kind='gambar'"
+                } else {
+                    ""
+                };
+                format!(" AND (instr(c.search,?{})>0{images})", index + 6)
+            })
+            .collect();
         let cursor_filter = if after.is_some() {
-            "AND (MAX(copied,COALESCE(pasted,copied)), id) < (?4, ?5)"
+            "AND (MAX(copied,COALESCE(pasted,copied)), id) < (?3, ?4)"
         } else {
             ""
         };
@@ -252,37 +262,31 @@ impl History {
         let mut select = self.disk.prepare_cached(&format!(
             "SELECT id,kind,title,copied,pinned,width,height,color,MAX(copied,COALESCE(pasted,copied)),character_count
              FROM {source}
-             WHERE (?2='' OR c.kind=?2)
-               AND (?3=0 OR EXISTS(SELECT 1 FROM memberships m WHERE m.clip=c.id AND m.collection=?3))
+             WHERE (?1='' OR c.kind=?1)
+               AND (?2=0 OR EXISTS(SELECT 1 FROM memberships m WHERE m.clip=c.id AND m.collection=?2))
                {search_filter} {cursor_filter}
              ORDER BY MAX(copied,COALESCE(pasted,copied)) DESC, id DESC
-             LIMIT ?6"
+             LIMIT ?5"
         ))?;
-        let clips = select.query_map(
-            params![
-                query.to_lowercase(),
-                kind,
-                collection,
-                last_used,
-                last_id,
-                limit + 1
-            ],
-            |row| {
-                Ok(Summary {
-                    id: row.get(0)?,
-                    kind: row.get(1)?,
-                    title: row.get(2)?,
-                    copied: row.get(3)?,
-                    last_used: row.get(8)?,
-                    pinned: row.get(4)?,
-                    character_count: row.get(9)?,
-                    width: row.get(5)?,
-                    height: row.get(6)?,
-                    color: row.get(7)?,
-                    collections: Vec::new(),
-                })
-            },
-        )?;
+        let limit_with_next = limit + 1;
+        let mut values: Vec<&dyn rusqlite::ToSql> =
+            vec![&kind, &collection, &last_used, &last_id, &limit_with_next];
+        values.extend(terms.iter().map(|term| term as &dyn rusqlite::ToSql));
+        let clips = select.query_map(values.as_slice(), |row| {
+            Ok(Summary {
+                id: row.get(0)?,
+                kind: row.get(1)?,
+                title: row.get(2)?,
+                copied: row.get(3)?,
+                last_used: row.get(8)?,
+                pinned: row.get(4)?,
+                character_count: row.get(9)?,
+                width: row.get(5)?,
+                height: row.get(6)?,
+                color: row.get(7)?,
+                collections: Vec::new(),
+            })
+        })?;
         let mut clips = clips.collect::<rusqlite::Result<Vec<_>>>()?;
         let has_more = clips.len() as i64 > limit;
         if has_more {
@@ -337,12 +341,14 @@ impl History {
             .map(|value| value.unwrap_or_default())
     }
 
-    pub fn pin(&mut self, id: i64, pinned: bool) -> Result<()> {
+    pub fn pin(&mut self, ids: &[i64], pinned: bool) -> Result<()> {
         let transaction = self.disk.transaction()?;
-        transaction.execute(
-            "UPDATE clips SET pinned=?2 WHERE id=?1",
-            params![id, pinned],
-        )?;
+        for id in ids {
+            transaction.execute(
+                "UPDATE clips SET pinned=?2 WHERE id=?1",
+                params![id, pinned],
+            )?;
+        }
         trim(&transaction, None)?;
         transaction.commit()?;
         Ok(())
@@ -400,22 +406,26 @@ impl History {
         Ok(())
     }
 
-    pub fn membership(&mut self, id: i64, collection: i64, add: bool) -> Result<()> {
+    pub fn membership(&mut self, ids: &[i64], collection: i64, add: bool) -> Result<()> {
         let transaction = self.disk.transaction()?;
-        if add {
-            transaction.execute(
-                "INSERT OR IGNORE INTO memberships(clip,collection) VALUES(?1,?2)",
-                [id, collection],
-            )?;
+        let statement = if add {
+            "INSERT OR IGNORE INTO memberships(clip,collection) VALUES(?1,?2)"
         } else {
-            transaction.execute(
-                "DELETE FROM memberships WHERE clip=?1 AND collection=?2",
-                [id, collection],
-            )?;
+            "DELETE FROM memberships WHERE clip=?1 AND collection=?2"
+        };
+        for id in ids {
+            transaction.execute(statement, [*id, collection])?;
+        }
+        if !add {
             trim(&transaction, None)?;
         }
         transaction.commit()?;
         Ok(())
+    }
+
+    /// Bytes counted against `DISK_LIMIT`.
+    pub fn usage(&self) -> Result<usize> {
+        disk_usage(&self.disk)
     }
 
     pub fn delete(&mut self, ids: &[i64]) -> Result<usize> {
@@ -537,6 +547,16 @@ fn bytes_of(parts: &[Part]) -> usize {
     parts.iter().map(|part| part.data.len()).sum()
 }
 
+const SEARCH_TERM_LIMIT: usize = 32;
+
+/// Whether a search word (or the start of one, from four letters) asks for image clips.
+fn names_images(term: &str) -> bool {
+    term.chars().count() >= 4
+        && ["gambar", "image", "foto", "photo", "screenshot"]
+            .iter()
+            .any(|name| name.starts_with(term))
+}
+
 fn disk_usage(disk: &Connection) -> Result<usize> {
     Ok(disk.query_row(
         "SELECT COALESCE(SUM(bytes),0) FROM clips INDEXED BY clips_storage_bytes",
@@ -620,7 +640,7 @@ mod tests {
             let title = if index % 2 == 0 { "match" } else { "other" };
             let id = add(&mut history, &format!("{title} {index}"));
             if index % 2 == 0 {
-                history.membership(id, collection, true).ok().unwrap();
+                history.membership(&[id], collection, true).ok().unwrap();
             }
         }
         history
@@ -661,9 +681,15 @@ mod tests {
         let ordinary = add(&mut history, "Brief desain");
         let second = add(&mut history, "Second clip");
         let collection = history.create_collection("Desain").ok().unwrap();
-        history.pin(ordinary, true).ok().unwrap();
-        history.membership(ordinary, collection, true).ok().unwrap();
-        history.membership(second, collection, true).ok().unwrap();
+        history.pin(&[ordinary], true).ok().unwrap();
+        history
+            .membership(&[ordinary], collection, true)
+            .ok()
+            .unwrap();
+        history
+            .membership(&[second], collection, true)
+            .ok()
+            .unwrap();
         let before_ordinary = history.payload(ordinary).ok().unwrap();
         let before_second = history.payload(second).ok().unwrap();
 
@@ -710,7 +736,7 @@ mod tests {
         let mut history = history();
         let id = add(&mut history, "Panduan desain");
         let collection = history.create_collection("Desain").ok().unwrap();
-        history.membership(id, collection, true).ok().unwrap();
+        history.membership(&[id], collection, true).ok().unwrap();
         assert_eq!(history.delete(&[id]).ok(), Some(1));
         let recaptured = add(&mut history, "Panduan desain");
         assert_ne!(id, recaptured);
@@ -728,7 +754,7 @@ mod tests {
         let mut history = history();
         let added = add(&mut history, "keep");
         let collection = history.create_collection("Pribadi").ok().unwrap();
-        history.membership(added, collection, true).ok().unwrap();
+        history.membership(&[added], collection, true).ok().unwrap();
         let old = add(&mut history, "old");
         history
             .disk
@@ -758,7 +784,7 @@ mod tests {
             .disk
             .execute("UPDATE clips SET copied=id", [])
             .unwrap();
-        history.pin(pinned, true).ok().unwrap();
+        history.pin(&[pinned], true).ok().unwrap();
 
         let clips = history.catalog("", "", 0).ok().unwrap().clips;
         assert_eq!(
@@ -780,7 +806,7 @@ mod tests {
         let older = add(&mut before, "older clip");
         let newer = add(&mut before, " A👩‍💻\ne\u{301} ");
         let collection = before.create_collection("Work").ok().unwrap();
-        before.membership(older, collection, true).ok().unwrap();
+        before.membership(&[older], collection, true).ok().unwrap();
         before
             .disk
             .execute("UPDATE clips SET copied=id", [])
@@ -829,8 +855,11 @@ mod tests {
         let pinned = add(&mut history, "old pinned");
         let member = add(&mut history, "old collection member");
         let collection = history.create_collection("Keep").ok().unwrap();
-        history.pin(pinned, true).ok().unwrap();
-        history.membership(member, collection, true).ok().unwrap();
+        history.pin(&[pinned], true).ok().unwrap();
+        history
+            .membership(&[member], collection, true)
+            .ok()
+            .unwrap();
         history
             .disk
             .execute(
@@ -859,8 +888,8 @@ mod tests {
         let second = add(&mut history, "Second clip");
         assert!(saved > 0 && second > 0);
         for id in [saved, second] {
-            history.membership(id, primary, true).ok().unwrap();
-            history.membership(id, secondary, true).ok().unwrap();
+            history.membership(&[id], primary, true).ok().unwrap();
+            history.membership(&[id], secondary, true).ok().unwrap();
         }
         assert!(matches!(
             history.rename_collection(primary, "KERJA"),
@@ -995,5 +1024,62 @@ mod tests {
             .unwrap();
         assert_eq!(result.clips[0].title, marker);
         std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn search_matches_words_in_any_order() {
+        let mut history = history();
+        let id = add(&mut history, "Rapat desain hari Kamis");
+        add(&mut history, "Rapat anggaran");
+
+        let found = history.catalog("KAMIS  rapat", "", 0).ok().unwrap().clips;
+        assert_eq!(found.iter().map(|clip| clip.id).collect::<Vec<_>>(), [id]);
+        assert_eq!(history.catalog("  ", "", 0).ok().unwrap().clips.len(), 2);
+        assert!(
+            history
+                .catalog("rapat", "url", 0)
+                .ok()
+                .unwrap()
+                .clips
+                .is_empty()
+        );
+        let first = history
+            .catalog_page("rapat", "teks", 0, None, 1)
+            .ok()
+            .unwrap();
+        assert!(first.has_more);
+        let last = &first.clips[0];
+        let next = history
+            .catalog_page("rapat", "teks", 0, Some((last.last_used, last.id)), 1)
+            .ok()
+            .unwrap();
+        assert_eq!(next.clips[0].id, id);
+    }
+
+    #[test]
+    fn image_words_find_images() {
+        assert!(names_images("gambar") && names_images("scre"));
+        assert!(!names_images("gam") && !names_images("gambaran"));
+    }
+
+    #[test]
+    fn pin_and_membership_apply_to_every_clip() {
+        let mut history = history();
+        let ids = [add(&mut history, "one"), add(&mut history, "two")];
+        let collection = history.create_collection("Batch").ok().unwrap();
+        history.pin(&ids, true).ok().unwrap();
+        history.membership(&ids, collection, true).ok().unwrap();
+        let clips = history.catalog("", "", collection).ok().unwrap().clips;
+        assert!(clips.len() == 2 && clips.iter().all(|clip| clip.pinned));
+        history.membership(&ids, collection, false).ok().unwrap();
+        assert!(
+            history
+                .catalog("", "", collection)
+                .ok()
+                .unwrap()
+                .clips
+                .is_empty()
+        );
+        assert!(history.usage().ok().unwrap() > 0);
     }
 }

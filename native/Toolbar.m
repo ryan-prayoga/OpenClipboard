@@ -9,19 +9,13 @@
 @end
 
 const CGFloat OCToolbarHeight = 36;
-static const CGFloat OCToolbarRadius = 11;
 
 @interface OCToolbarCapsule : NSView
 @property(nonatomic) CGFloat radius;
+@property(nonatomic) BOOL edgeOnly;
 @end
 
 @implementation OCToolbarCapsule
-- (instancetype)initWithFrame:(NSRect)frame {
-    self = [super initWithFrame:frame];
-    if (self) _radius = OCToolbarRadius;
-    return self;
-}
-
 - (void)drawRect:(NSRect)dirtyRect {
     BOOL dark = [[self.effectiveAppearance bestMatchFromAppearancesWithNames:
         @[NSAppearanceNameAqua,NSAppearanceNameDarkAqua]] isEqualToString:NSAppearanceNameDarkAqua];
@@ -32,70 +26,133 @@ static const CGFloat OCToolbarRadius = 11;
     BOOL contrast = NSWorkspace.sharedWorkspace.accessibilityDisplayShouldIncreaseContrast;
     NSColor *outline = [(dark ? NSColor.whiteColor : NSColor.blackColor)
         colorWithAlphaComponent:contrast ? 0.6 : dark ? 0.19 : 0.15];
-    [fill setFill];
-    [shape fill];
+    if (!self.edgeOnly) {
+        [fill setFill];
+        [shape fill];
+    }
     [outline setStroke];
     shape.lineWidth = 1;
     [shape stroke];
 }
 @end
 
-NSView *OCToolbarSurface(NSRect frame, NSView *parent) {
+NSView *OCFillSurface(NSRect frame, NSView *parent, CGFloat radius) {
     OCToolbarCapsule *surface = [[OCToolbarCapsule alloc] initWithFrame:frame];
+    surface.radius = radius;
     [parent addSubview:surface];
     return surface;
 }
 
-NSView *OCGlassSurface(NSRect frame, NSView *parent, CGFloat radius, NSView **content) {
-    NSView *surface = nil;
-    NSView *inner = [[NSView alloc] initWithFrame:NSMakeRect(0,0,NSWidth(frame),NSHeight(frame))];
+// Stretchable mask, so a surface can be resized without redrawing it.
+static NSImage *SurfaceMask(CGFloat radius) {
+    CGFloat side = 2 * radius + 1;
+    NSImage *mask = [NSImage imageWithSize:NSMakeSize(side,side) flipped:NO drawingHandler:^BOOL(NSRect rect) {
+        [NSColor.blackColor setFill];
+        [[NSBezierPath bezierPathWithRoundedRect:rect xRadius:radius yRadius:radius] fill];
+        return YES;
+    }];
+    mask.capInsets = NSEdgeInsetsMake(radius,radius,radius,radius);
+    mask.resizingMode = NSImageResizingModeStretch;
+    return mask;
+}
+
+BOOL OCUsesGlass(void) {
+    if (NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceTransparency) return NO;
+    if (@available(macOS 26.0, *)) return [NSUserDefaults.standardUserDefaults boolForKey:OCLiquidGlassPreference];
+    return NO;
+}
+
+NSView *OCGlassSurface(NSRect frame, NSView *parent, CGFloat radius, BOOL interactive, NSView **content) {
+    const NSAutoresizingMaskOptions fill = NSViewWidthSizable | NSViewHeightSizable;
+    NSRect bounds = NSMakeRect(0,0,NSWidth(frame),NSHeight(frame));
+    NSView *inner = [[NSView alloc] initWithFrame:bounds];
+    inner.autoresizingMask = fill;
+    if (content) *content = inner;
     if (@available(macOS 26.0, *)) {
-        if ([NSUserDefaults.standardUserDefaults boolForKey:OCLiquidGlassPreference]) {
+        if (OCUsesGlass()) {
             NSGlassEffectView *glass = [[NSGlassEffectView alloc] initWithFrame:frame];
+            glass.style = NSGlassEffectViewStyleRegular;
             glass.cornerRadius = radius;
 #if __MAC_OS_X_VERSION_MAX_ALLOWED >= 270000
             if (@available(macOS 27.0, *)) {
-                glass.effectIsInteractive = YES;
+                glass.effectIsInteractive = interactive;
             }
 #endif
+            if (!interactive) {
+                // Large surfaces hold text. A thin veil keeps it readable over a black or white window.
+                NSBox *veil = [[NSBox alloc] initWithFrame:bounds];
+                veil.boxType = NSBoxCustom;
+                veil.borderWidth = 0;
+                veil.cornerRadius = radius;
+                // Resolved per appearance, so it follows a light/dark switch.
+                veil.fillColor = [NSColor colorWithName:nil dynamicProvider:^NSColor *(NSAppearance *appearance) {
+                    BOOL dark = [[appearance bestMatchFromAppearancesWithNames:@[NSAppearanceNameAqua,
+                        NSAppearanceNameDarkAqua]] isEqualToString:NSAppearanceNameDarkAqua];
+                    BOOL contrast = NSWorkspace.sharedWorkspace.accessibilityDisplayShouldIncreaseContrast;
+                    return [NSColor colorWithWhite:dark ? 0.12 : 1 alpha:contrast ? 0.85 : 0.35];
+                }];
+                veil.autoresizingMask = fill;
+                [inner addSubview:veil];
+            }
             glass.contentView = inner;
             [parent addSubview:glass];
-            surface = glass;
+            return glass;
         }
     }
-    if (!surface) {
-        OCToolbarCapsule *capsule = [[OCToolbarCapsule alloc] initWithFrame:frame];
-        capsule.radius = radius;
-        [parent addSubview:capsule];
-        [capsule addSubview:inner];
-        surface = capsule;
-    }
-    if (content) *content = inner;
+
+    BOOL solid = NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceTransparency;
+    NSVisualEffectView *surface = [[NSVisualEffectView alloc] initWithFrame:frame];
+    // With Reduce Transparency the system draws materials as solid fills.
+    surface.material = solid ? NSVisualEffectMaterialWindowBackground : NSVisualEffectMaterialPopover;
+    surface.blendingMode = NSVisualEffectBlendingModeBehindWindow;
+    surface.state = NSVisualEffectStateActive;
+    surface.maskImage = SurfaceMask(radius);
+    OCToolbarCapsule *edge = [[OCToolbarCapsule alloc] initWithFrame:bounds];
+    edge.radius = radius;
+    edge.edgeOnly = YES;
+    edge.autoresizingMask = fill;
+    [surface addSubview:edge];
+    [surface addSubview:inner];
+    [parent addSubview:surface];
     return surface;
 }
 
-NSPopUpButton *OCGlassPopup(NSRect frame, NSView *parent) {
-    NSView *content = nil;
-    OCGlassSurface(frame, parent, OCToolbarRadius, &content);
+NSView *OCGlassGroup(NSRect frame, NSView *parent) {
+    NSView *group = [[NSView alloc] initWithFrame:NSMakeRect(0,0,NSWidth(frame),NSHeight(frame))];
+    if (@available(macOS 26.0, *)) {
+        if (OCUsesGlass()) {
+            NSGlassEffectContainerView *container = [[NSGlassEffectContainerView alloc] initWithFrame:frame];
+            container.autoresizingMask = NSViewMinYMargin;
+            container.contentView = group;
+            [parent addSubview:container];
+            return group;
+        }
+    }
+    group.frame = frame;
+    group.autoresizingMask = NSViewMinYMargin;
+    [parent addSubview:group];
+    return group;
+}
 
-    NSPopUpButton *button = [[NSPopUpButton alloc] initWithFrame:NSInsetRect(content.bounds,10,0) pullsDown:NO];
+NSPopUpButton *OCSettingsPopup(NSRect frame, NSView *parent) {
+    NSPopUpButton *button = [[NSPopUpButton alloc] initWithFrame:frame pullsDown:NO];
     button.controlSize = NSControlSizeLarge;
-    button.bordered = NO;
-    [content addSubview:button];
+    [parent addSubview:button];
     return button;
 }
 
 NSButton *OCToolbarIcon(NSRect frame, NSView *parent, NSString *symbol, NSString *label, id target, SEL action) {
-    NSView *surface = OCToolbarSurface(frame, parent);
+    NSView *content = nil;
+    OCGlassSurface(frame, parent, NSHeight(frame)/2, YES, &content);
     NSImage *icon = [NSImage imageWithSystemSymbolName:symbol accessibilityDescription:nil];
     NSImageSymbolConfiguration *config = [NSImageSymbolConfiguration configurationWithPointSize:14 weight:NSFontWeightSemibold];
     NSButton *button = [NSButton buttonWithImage:[icon imageWithSymbolConfiguration:config] target:target action:action];
-    button.frame = surface.bounds;
+    button.frame = content.bounds;
     button.bordered = NO;
     button.imagePosition = NSImageOnly;
     button.contentTintColor = NSColor.labelColor;
     button.toolTip = label;
     [button setAccessibilityLabel:label];
-    [surface addSubview:button];
+    [content addSubview:button];
     return button;
 }

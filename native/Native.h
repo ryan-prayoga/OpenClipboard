@@ -28,6 +28,15 @@ static inline NSString *OCCharacterCountLabel(NSUInteger count) {
     return [NSString localizedStringWithFormat:format,(unsigned long)count];
 }
 
+// Secondary text on the translucent panels. The system secondary color drops below a readable
+// contrast there, and Increase Contrast needs the full label color.
+static inline NSColor *OCPanelSecondaryColor(void) {
+    return [NSColor colorWithName:nil dynamicProvider:^NSColor *(__unused NSAppearance *appearance) {
+        return NSWorkspace.sharedWorkspace.accessibilityDisplayShouldIncreaseContrast
+            ? NSColor.labelColor : [NSColor.labelColor colorWithAlphaComponent:0.72];
+    }];
+}
+
 @class OCPicker;
 @class OCRecorder;
 

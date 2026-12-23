@@ -3,30 +3,25 @@
 #import "Results.h"
 #import "Tabs.h"
 #import "Toolbar.h"
+#import "Motion.h"
 #import <ApplicationServices/ApplicationServices.h>
 #import <Carbon/Carbon.h>
 #import <QuartzCore/QuartzCore.h>
 
-static const CGFloat CompactPanelInset = 14;
-static const CGFloat BottomPanelInset = 20;
+// The toolbar pieces float above the results surface, separated by a gap.
+static const CGFloat ToolbarGap = 8;
+static const CGFloat CompactSurfaceInset = 10;
+static const CGFloat BottomSurfaceInset = 12;
+static const CGFloat CompactSurfaceRadius = 22;
+static const CGFloat BottomSurfaceRadius = 30;
 static const CGFloat BottomScreenInset = 17;
-static const CGFloat ResultsTopGap = 10;
+// Clear space around the glass inside its window, so the shadow the glass draws is not cut off.
+static const CGFloat ShadowMargin = 32;
 static const CGFloat FooterHeight = 25;
 static const NSTimeInterval FeedbackFadeDuration = 0.15;
-static const CGFloat BottomPanelEntranceDistance = 12;
-static const CGFloat BottomPanelExitDistance = 8;
-static const NSTimeInterval BottomPanelEntranceDuration = 0.25;
-static const NSTimeInterval BottomPanelExitDuration = 0.15;
-
-static void AnimatePanel(NSPanel *panel, NSRect frame, CGFloat opacity,
-                         NSTimeInterval duration, void (^completion)(void)) {
-    [NSAnimationContext runAnimationGroup:^(NSAnimationContext *context) {
-        context.duration = duration;
-        context.timingFunction = [CAMediaTimingFunction functionWithControlPoints:0.22 :1 :0.36 :1];
-        [panel.animator setFrame:frame display:YES];
-        panel.animator.alphaValue = opacity;
-    } completionHandler:completion];
-}
+static const CGFloat BottomPanelSlide = 36;
+static const CGFloat CompactPanelScale = 0.92;
+static const CGFloat ToolbarPillInset = 3;
 
 static void FadeInFeedback(NSView *view) {
     if (NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion) return;
@@ -39,8 +34,11 @@ static void FadeInFeedback(NSView *view) {
     [view.layer addAnimation:fade forKey:@"appear"];
 }
 
+static CGFloat SurfaceTopPadding(BOOL bottom) { return bottom ? 9 : 6; }
+static CGFloat SurfaceBottomPadding(BOOL bottom) { return bottom ? 10 : 8; }
+
 static CGFloat PanelChromeHeight(BOOL bottom) {
-    return (bottom ? BottomPanelInset+15 : CompactPanelInset+11) + OCToolbarHeight + ResultsTopGap;
+    return OCToolbarHeight + ToolbarGap + SurfaceTopPadding(bottom) + SurfaceBottomPadding(bottom);
 }
 static const CGFloat SearchFieldInset = 33;
 static const CGFloat SearchTextInset = 2;
@@ -82,7 +80,6 @@ static NSScreen *ScreenAt(NSPoint point) {
 }
 
 @interface OCPanel : NSPanel
-@property(nonatomic, strong) NSView *surfaceContent;
 @end
 
 @implementation OCPanel
@@ -104,24 +101,24 @@ static NSScreen *ScreenAt(NSPoint point) {
         return;
     }
 
-    NSClipView *clip = self.contentView;
-    NSRect bounds = clip.bounds;
-    bounds.origin.x -= event.scrollingDeltaY * self.horizontalLineScroll;
-    [clip scrollToPoint:[clip constrainBoundsRect:bounds].origin];
-    [self reflectScrolledClipView:clip];
+    [(OCResults *)self.documentView scrollBy:-event.scrollingDeltaY * self.horizontalLineScroll];
 }
 @end
 
-static NSImage *GlassMask(NSSize size, CGFloat radius) {
-    return [NSImage imageWithSize:size flipped:NO drawingHandler:^BOOL(NSRect destination) {
-        [NSColor.blackColor setFill];
-        NSBezierPath *shape = [NSBezierPath bezierPathWithRoundedRect:destination xRadius:radius yRadius:radius];
-        [shape fill];
-        return YES;
-    }];
+// Gives a floating window clear space around `rect` and returns the view that fills `rect`.
+// Glass draws its own shadow; the window's would trace that shadow with a jagged dark outline.
+static NSView *PrepareSurfaceWindow(NSPanel *panel, NSRect rect) {
+    panel.hasShadow = !OCUsesGlass();
+    [panel setFrame:NSInsetRect(rect,-ShadowMargin,-ShadowMargin) display:NO];
+    NSView *root = [[NSView alloc] initWithFrame:NSMakeRect(0,0,NSWidth(panel.frame),NSHeight(panel.frame))];
+    NSView *stage = [[NSView alloc] initWithFrame:NSInsetRect(root.bounds,ShadowMargin,ShadowMargin)];
+    stage.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+    [root addSubview:stage];
+    panel.contentView = root;
+    return stage;
 }
 
-static NSPanel *MakePanel(NSRect rect, NSString *title) {
+static NSPanel *MakePanel(NSRect rect, NSString *title, NSView **stage) {
     OCPanel *panel = [[OCPanel alloc] initWithContentRect:rect
         styleMask:NSWindowStyleMaskBorderless | NSWindowStyleMaskNonactivatingPanel
           backing:NSBackingStoreBuffered defer:NO];
@@ -133,61 +130,12 @@ static NSPanel *MakePanel(NSRect rect, NSString *title) {
     panel.floatingPanel = YES;
     panel.becomesKeyOnlyIfNeeded = NO;
     panel.level = NSFloatingWindowLevel;
-    panel.hasShadow = YES;
     panel.collectionBehavior = NSWindowCollectionBehaviorMoveToActiveSpace |
         NSWindowCollectionBehaviorFullScreenAuxiliary;
-    CGFloat radius = NSWidth(rect) > 600 ? 29 : 23;
-    BOOL reduce = NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceTransparency;
-    if (reduce) {
-        NSView *background = [[NSView alloc] initWithFrame:NSMakeRect(0,0,NSWidth(rect),NSHeight(rect))];
-        background.wantsLayer = YES;
-        background.layer.cornerRadius = radius;
-        background.layer.backgroundColor = NSColor.windowBackgroundColor.CGColor;
-        background.layer.masksToBounds = YES;
-        panel.contentView = background;
-        panel.surfaceContent = background;
-    } else {
-        NSRect bounds = NSMakeRect(0,0,NSWidth(rect),NSHeight(rect));
-        NSView *root = [[NSView alloc] initWithFrame:bounds];
-
-        NSView *content = [[NSView alloc] initWithFrame:bounds];
-        content.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
-        NSView *surface = content;
-        if (@available(macOS 26.0, *)) {
-            if ([NSUserDefaults.standardUserDefaults boolForKey:OCLiquidGlassPreference]) {
-                NSGlassEffectView *glass = [[NSGlassEffectView alloc] initWithFrame:bounds];
-                glass.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
-                glass.style = NSGlassEffectViewStyleClear;
-                glass.cornerRadius = radius;
-#if __MAC_OS_X_VERSION_MAX_ALLOWED >= 270000
-                if (@available(macOS 27.0, *)) {
-                    glass.effectIsInteractive = YES;
-                }
-#endif
-                glass.contentView = content;
-                surface = glass;
-            }
-        }
-
-        // Inset the backdrop behind clear glass, which draws its own edges.
-        CGFloat inset = surface == content ? 0 : 2;
-        NSRect materialFrame = NSInsetRect(bounds,inset,inset);
-        NSVisualEffectView *backdrop = [[NSVisualEffectView alloc] initWithFrame:materialFrame];
-        backdrop.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
-        backdrop.blendingMode = NSVisualEffectBlendingModeBehindWindow;
-        backdrop.material = NSVisualEffectMaterialPopover;
-        backdrop.state = NSVisualEffectStateActive;
-        backdrop.maskImage = GlassMask(materialFrame.size, radius-inset);
-        [root addSubview:backdrop];
-        [root addSubview:surface];
-        panel.contentView = root;
-        panel.surfaceContent = content;
-    }
+    // The gaps between the floating pieces belong to the panel too.
+    panel.ignoresMouseEvents = NO;
+    *stage = PrepareSurfaceWindow(panel,rect);
     return panel;
-}
-
-static NSView *PanelContent(NSPanel *panel) {
-    return ((OCPanel *)panel).surfaceContent;
 }
 
 static void SetCollectionColorDot(NSMenuItem *item, NSString *key, int64_t identifier) {
@@ -217,7 +165,7 @@ static void ReportMetric(const char *metric, BOOL bottom, NSTimeInterval started
     }
 }
 
-typedef NS_ENUM(NSInteger, OCPayloadMode) { OCIdle, OCPaste, OCPreview };
+typedef NS_ENUM(NSInteger, OCPayloadMode) { OCIdle, OCPaste, OCCopy, OCPreview };
 
 @interface OCToolbarSearchField : NSSearchField
 @property(nonatomic, weak) NSButton *clearButton;
@@ -227,6 +175,16 @@ typedef NS_ENUM(NSInteger, OCPayloadMode) { OCIdle, OCPaste, OCPreview };
 @implementation OCToolbarSearchField
 - (void)setPlaceholderString:(NSString *)placeholderString {
     [super setPlaceholderString:placeholderString];
+    NSMutableParagraphStyle *style = [NSMutableParagraphStyle new];
+    style.lineBreakMode = NSLineBreakByTruncatingTail;
+    // Lighter than typed text, but still readable on the panel.
+    NSColor *color = [NSColor colorWithName:nil dynamicProvider:^NSColor *(__unused NSAppearance *appearance) {
+        return NSWorkspace.sharedWorkspace.accessibilityDisplayShouldIncreaseContrast
+            ? OCPanelSecondaryColor() : [NSColor.labelColor colorWithAlphaComponent:0.6];
+    }];
+    self.placeholderAttributedString = [[NSAttributedString alloc] initWithString:placeholderString ?: @""
+        attributes:@{NSFontAttributeName:[NSFont systemFontOfSize:13 weight:NSFontWeightMedium],
+            NSForegroundColorAttributeName:color, NSParagraphStyleAttributeName:style}];
     [self setAccessibilityLabel:placeholderString];
 }
 
@@ -411,14 +369,20 @@ static const NSUInteger CatalogPrefetchRows = 12;
 
 @interface OCPicker () <NSSearchFieldDelegate, NSPopoverDelegate>
 @property(nonatomic, strong) NSPanel *panel;
-@property(nonatomic, strong) NSPanel *closingPanel;
+@property(nonatomic, strong) OCPanelMotion *motion;
+@property(nonatomic, strong) OCPanelMotion *closing;
+@property(nonatomic, strong) OCPanelMotion *toastMotion;
+@property(nonatomic, strong) OCSpring *footer;
+@property(nonatomic, strong) OCSpring *tabsWidth;
+@property(nonatomic, strong) NSView *tabsSurface; // glass strip behind the bottom panel's tabs
 @property(nonatomic) CGFloat basePanelHeight;
 @property(nonatomic) CGFloat reservedFooterHeight;
 @property(nonatomic) BOOL compactAboveAnchor;
-@property(nonatomic) BOOL openingBottomPanel;
 @property(nonatomic, strong) NSRunningApplication *origin;
 @property(nonatomic, strong) NSSearchField *search;
 @property(nonatomic, strong) NSButton *action;
+@property(nonatomic, strong) NSButton *filter;
+@property(nonatomic, copy) NSString *kindFilter; // clip kind to show, or empty for every kind
 @property(nonatomic, strong) NSTextField *status;
 @property(nonatomic, strong) NSButton *undoButton;
 @property(nonatomic) uint64_t undoTicket;
@@ -473,6 +437,7 @@ static const NSUInteger CatalogPrefetchRows = 12;
     if (self) {
         _collections = @[];
         _clips = @[];
+        _kindFilter = @"";
         _images = [NSMutableDictionary dictionary];
         _requested = [NSMutableSet set];
     }
@@ -492,6 +457,7 @@ static const NSUInteger CatalogPrefetchRows = 12;
     self.panelToken++;
     self.bottom = bottom;
     self.activeTab = 0;
+    self.kindFilter = @"";
     self.revealTab = NO;
     self.clips = @[];
     self.payloadMode = OCIdle;
@@ -512,7 +478,6 @@ static const NSUInteger CatalogPrefetchRows = 12;
     NSRect room = NSInsetRect(screen.visibleFrame, screenInset, screenInset);
     CGFloat width = bottom ? NSWidth(room) : NSWidth(room) >= 520 ? 520 : MIN(432, NSWidth(room));
     self.reservedFooterHeight = self.recordingStatus.length || self.undoTicket ? FooterHeight : 0;
-    self.openingBottomPanel = NO;
     CGFloat chrome = PanelChromeHeight(bottom) + self.reservedFooterHeight;
     CGFloat targetHeight = chrome + (bottom ? [OCResults cardViewportHeight]
         : [OCResults compactViewportHeightWithin:CGFLOAT_MAX]);
@@ -521,7 +486,7 @@ static const NSUInteger CatalogPrefetchRows = 12;
     CGFloat y = NSMinY(room);
     if (!bottom) {
         const CGFloat gap = 8;
-        CGFloat textInset = hasCaret ? CompactPanelInset+SearchFieldInset+SearchTextInset : 0;
+        CGFloat textInset = hasCaret ? SearchFieldInset+SearchTextInset : 0;
         x = Clamp(anchor.x-textInset,NSMinX(room),NSMaxX(room)-width);
         CGFloat below = anchor.y-gap-NSMinY(room);
         CGFloat upperEdge = (hasCaret ? NSMaxY(caret) : anchor.y)+gap;
@@ -535,74 +500,92 @@ static const NSUInteger CatalogPrefetchRows = 12;
 
     self.basePanelHeight = height - self.reservedFooterHeight;
     NSRect restingFrame = NSMakeRect(x,y,width,height);
-    BOOL slideIn = bottom && !NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion;
-    NSRect startFrame = slideIn ? NSOffsetRect(restingFrame,0,-BottomPanelEntranceDistance) : restingFrame;
-    CGFloat startOpacity = slideIn ? 0 : 1;
-    NSPanel *closing = self.closingPanel;
-    if (closing) {
-        NSRect closingFrame = closing.frame;
-        if (slideIn && closing.screen == screen && NSEqualSizes(closingFrame.size,restingFrame.size)) {
-            startFrame = closingFrame;
-            startOpacity = closing.alphaValue;
-        }
-        [closing orderOut:nil];
-        self.closingPanel = nil;
+    // Reopening while the old panel is still leaving picks up from its place.
+    CGFloat progress = 0;
+    if (self.closing) {
+        if (bottom == (NSWidth(self.closing.panel.frame) > 600)) progress = self.closing.progress;
+        [self.closing.panel orderOut:nil];
+        self.closing = nil;
     }
-    NSPanel *panel = MakePanel(startFrame, OCText(@"Riwayat OpenClipboard", @"OpenClipboard History"));
-    if (slideIn) {
-        panel.animationBehavior = NSWindowAnimationBehaviorNone;
-        panel.alphaValue = startOpacity;
-    }
+    NSView *stage = nil;
+    NSPanel *panel = MakePanel(restingFrame, OCText(@"Riwayat OpenClipboard", @"OpenClipboard History"), &stage);
     self.panel = panel;
-    [self buildMain:PanelContent(panel)];
+    [self buildMain:stage];
     [self installMonitors];
+    // The compact panel grows out of the text cursor, the bottom panel rises from the screen edge.
+    self.motion = [[OCPanelMotion alloc] initWithPanel:panel slide:bottom ? BottomPanelSlide : 0
+        scale:bottom ? 1 : CompactPanelScale
+        pivot:NSMakePoint(ShadowMargin+Clamp(anchor.x-x,0,width),ShadowMargin+(self.compactAboveAnchor ? height : 0))];
+    [self.motion presentFrom:progress];
     [panel makeKeyAndOrderFront:nil];
     if ([panel makeFirstResponder:self.results]) ReportMetric("open", self.bottom, started);
-    if (slideIn) {
-        self.openingBottomPanel = YES;
-        __weak OCPicker *weakSelf = self;
-        AnimatePanel(panel,restingFrame,1,BottomPanelEntranceDuration,^{
-            OCPicker *picker = weakSelf;
-            if (picker.panel != panel) return;
-            picker.openingBottomPanel = NO;
-            [picker updateStatusLayout];
-        });
-    }
     [self fetchCatalog];
 }
 
 - (void)buildMain:(NSView *)view {
     CGFloat w = view.bounds.size.width, h = view.bounds.size.height;
-    CGFloat edge = self.bottom ? BottomPanelInset : CompactPanelInset;
-    CGFloat control = OCToolbarHeight, gap = 8;
-    CGFloat barY = h - edge - control;
-    CGFloat buttonX = w - edge - control;
-    CGFloat footerY = self.bottom ? 15 : 11;
+    CGFloat edge = self.bottom ? BottomSurfaceInset : CompactSurfaceInset;
+    CGFloat control = OCToolbarHeight, gap = ToolbarGap;
+    CGFloat barY = h - control;
+    CGFloat buttonX = w - control;
+    CGFloat footerY = SurfaceBottomPadding(self.bottom);
     CGFloat resultsBottom = footerY + self.reservedFooterHeight;
-    CGFloat resultsTop = barY - ResultsTopGap;
+    CGFloat resultsTop = barY - gap - SurfaceTopPadding(self.bottom);
     CGFloat resultsHeight = MAX(35,resultsTop-resultsBottom);
     __weak OCPicker *weakSelf = self;
 
-    self.action = OCToolbarIcon(NSMakeRect(buttonX,barY,control,control), view,
+    NSView *body = nil;
+    NSView *surface = OCGlassSurface(NSMakeRect(0,0,w,barY-gap), view,
+        self.bottom ? BottomSurfaceRadius : CompactSurfaceRadius, NO, &body);
+    surface.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+    NSView *bar = OCGlassGroup(NSMakeRect(0,barY,w,control), view);
+
+    self.action = OCToolbarIcon(NSMakeRect(buttonX,0,control,control), bar,
         @"ellipsis", OCText(@"Tindakan", @"Actions"), self, @selector(actions:));
-    CGFloat railWidth = 0;
+    CGFloat railWidth = 0, filterX = buttonX - gap - control;
+    self.tabsSurface = nil;
     if (self.bottom) {
-        CGFloat searchWidth = MAX(120,MIN(260,(buttonX-gap-edge)*0.4));
-        self.search = [self makeSearch:NSMakeRect(edge,barY,searchWidth,control) view:view];
-        CGFloat tabsX = edge + searchWidth + gap;
-        self.tabs = [[OCTabs alloc] initWithFrame:NSMakeRect(tabsX,barY,MAX(60,buttonX-gap-tabsX),control)
+        CGFloat searchWidth = MAX(120,MIN(260,(buttonX-gap)*0.4));
+        self.search = [self makeSearch:NSMakeRect(0,0,searchWidth,control) view:bar];
+        filterX = searchWidth + gap;
+        CGFloat tabsX = filterX + control + gap, tabsRoom = MAX(60,buttonX-gap-tabsX);
+        NSView *strip = nil;
+        self.tabsSurface = OCGlassSurface(NSMakeRect(tabsX,0,tabsRoom,control), bar, control/2, YES, &strip);
+        self.tabs = [[OCTabs alloc] initWithFrame:NSInsetRect(strip.bounds,ToolbarPillInset,0)
             orientation:OCTabsHorizontal];
+        self.tabs.autoresizingMask = NSViewWidthSizable;
+        [strip addSubview:self.tabs];
+        // The strip is as wide as its tabs and grows with a new collection.
+        NSView *tabsSurface = self.tabsSurface;
+        self.tabsWidth = [[OCSpring alloc] initWithResponse:0.35 precision:0.3 update:^(NSRect value) {
+            [tabsSurface setFrameSize:NSMakeSize(value.origin.x,control)];
+        }];
+        self.tabs.onLengthChange = ^{
+            OCPicker *picker = weakSelf;
+            if (picker.tabsSurface != tabsSurface) return;
+            CGFloat width = MIN(tabsRoom,ceil(picker.tabs.contentLength)+2*ToolbarPillInset);
+            if (picker.panel.visible) {
+                [picker.tabsWidth animateTo:OCScalar(width) completion:nil];
+            } else {
+                picker.tabsWidth.value = OCScalar(width);
+                [tabsSurface setFrameSize:NSMakeSize(width,control)];
+            }
+        };
     } else {
-        self.search = [self makeSearch:NSMakeRect(edge,barY,buttonX-gap-edge,control) view:view];
+        self.search = [self makeSearch:NSMakeRect(0,0,filterX-gap,control) view:bar];
         railWidth = w >= 500 ? 112 : 96;
-        self.tabs = [[OCTabs alloc] initWithFrame:NSMakeRect(edge-2,resultsBottom,railWidth,resultsHeight)
+        self.tabs = [[OCTabs alloc] initWithFrame:NSMakeRect(edge-4,resultsBottom,railWidth,resultsHeight)
             orientation:OCTabsVertical];
+        [body addSubview:self.tabs];
     }
-    [view addSubview:self.tabs];
+    self.filter = OCToolbarIcon(NSMakeRect(filterX,0,control,control), bar,
+        @"line.3.horizontal.decrease", @"", self, @selector(showFilter:));
+    [self refreshFilter];
     self.tabs.collections = self.collections;
     self.tabs.selectedID = self.activeTab;
     self.tabs.onSelect = ^(int64_t identifier) { [weakSelf selectTab:identifier]; };
     self.tabs.onAdd = ^{ [weakSelf createCollection:nil]; };
+    self.tabs.onDropClips = ^BOOL(int64_t identifier) { return [weakSelf addDraggedClipsTo:identifier]; };
     self.tabs.onClickEmpty = ^{
         OCPicker *picker = weakSelf;
         [picker.panel makeFirstResponder:picker.results];
@@ -624,19 +607,18 @@ static const NSUInteger CatalogPrefetchRows = 12;
 
     CGFloat scrollInset = railWidth ? railWidth + 6 : 0;
     self.scroll = [self makeScroll:NSMakeRect(edge-2+scrollInset,resultsBottom,w-2*(edge-2)-scrollInset,
-        resultsHeight) inView:view horizontal:self.bottom];
+        resultsHeight) inView:body horizontal:self.bottom];
     self.results = (OCResults *)self.scroll.documentView;
 
     self.status = OCLabel(self.recordingStatus ?: @"", 11, NSFontWeightMedium);
-    self.status.textColor = NSColor.secondaryLabelColor;
+    self.status.textColor = OCPanelSecondaryColor();
     self.status.frame = NSMakeRect(edge+2,footerY,w-2*edge-2,16);
-    [view addSubview:self.status];
+    [body addSubview:self.status];
 
-    [self makeUndoPillIn:view right:w-edge+2 y:footerY-5];
+    [self makeUndoPillIn:body right:w-edge+2 y:footerY-3];
     self.status.hidden = YES;
-    for (NSView *child in view.subviews) {
-        if (child != self.status && child != self.undoPill) child.autoresizingMask = NSViewMinYMargin;
-    }
+    self.scroll.autoresizingMask = NSViewMinYMargin;
+    if (!self.bottom) self.tabs.autoresizingMask = NSViewMinYMargin;
     [self refreshUndoControls];
     [self setMessage:self.recordingStatus];
     self.results.picked = ^(NSInteger index, OCResultAction action) {
@@ -653,7 +635,8 @@ static const NSUInteger CatalogPrefetchRows = 12;
 }
 
 - (NSSearchField *)makeSearch:(NSRect)rect view:(NSView *)view {
-    NSView *surface = OCToolbarSurface(rect,view);
+    NSView *surface = nil;
+    OCGlassSurface(rect,view,NSHeight(rect)/2,YES,&surface);
     NSImageSymbolConfiguration *symbols = [NSImageSymbolConfiguration configurationWithPointSize:13 weight:NSFontWeightMedium];
     NSImage *glyph = [[NSImage imageWithSystemSymbolName:@"magnifyingglass" accessibilityDescription:nil]
         imageWithSymbolConfiguration:symbols];
@@ -745,6 +728,13 @@ static const NSUInteger CatalogPrefetchRows = 12;
             [picker dismissRestoringFocus:NO];
             return event;
         }
+        BOOL press = event.type != NSEventTypeLeftMouseDragged && event.type != NSEventTypeLeftMouseUp;
+        if (press && event.window == picker.panel &&
+            !NSPointInRect(event.locationInWindow,NSInsetRect(event.window.contentView.bounds,ShadowMargin,ShadowMargin))) {
+            // The clear space around the panel is outside it.
+            [picker dismissRestoringFocus:NO];
+            return nil;
+        }
         if (event.type == NSEventTypeLeftMouseDragged || event.type == NSEventTypeLeftMouseUp) {
             OCResults *results = picker.results;
             if (![results hasPointerGesture]) return event;
@@ -808,26 +798,27 @@ static const NSUInteger CatalogPrefetchRows = 12;
     self.results = nil;
     self.scroll = nil;
     self.status = nil;
+    self.filter = nil;
     self.undoButton = nil;
     [self.undoCountdown stop];
     self.undoCountdown = nil;
     self.undoPill = nil;
     [self.images removeAllObjects];
     [self.requested removeAllObjects];
-    if (animate && self.bottom && !NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion) {
+    [self.footer stop];
+    self.footer = nil;
+    self.tabsSurface = nil;
+    OCPanelMotion *motion = self.motion;
+    self.motion = nil;
+    if (animate) {
         // The closing window is visual only. A subsequent shortcut can open a new picker immediately.
         panel.ignoresMouseEvents = YES;
-        self.closingPanel = panel;
-        NSRect frame = panel.frame;
-        NSScreen *screen = panel.screen ?: ScreenAt(frame.origin);
-        CGFloat restingY = NSMinY(screen.visibleFrame) + BottomScreenInset;
-        frame.origin.y = MIN(NSMinY(frame),restingY) - BottomPanelExitDistance;
+        self.closing = motion;
         __weak OCPicker *weakSelf = self;
-        AnimatePanel(panel,frame,0,BottomPanelExitDuration,^{
-            [panel orderOut:nil];
+        [motion dismiss:^{
             OCPicker *picker = weakSelf;
-            if (picker.closingPanel == panel) picker.closingPanel = nil;
-        });
+            if (picker.closing.panel == panel) picker.closing = nil;
+        }];
     } else {
         [panel orderOut:nil];
     }
@@ -861,7 +852,7 @@ static const NSUInteger CatalogPrefetchRows = 12;
     self.catalogPending = YES;
     self.catalogFailed = NO;
     if (!OCSend(@{@"action":@"catalog", @"ticket":@(ticket),
-        @"query":self.search.stringValue ?: @"", @"kind":@"", @"collection":@(self.activeTab),
+        @"query":self.search.stringValue ?: @"", @"kind":self.kindFilter, @"collection":@(self.activeTab),
         @"after":cursor ?: NSNull.null, @"limit":@(limit)})) {
         [self catalogDidFail];
         return;
@@ -953,6 +944,7 @@ static const NSUInteger CatalogPrefetchRows = 12;
     } else if ([kind isEqualToString:@"error"]) {
         NSString *reason = event[@"reason"];
         [self clearPendingDrag];
+        if (self.payloadMode == OCPreview) [self clearPreview];
         self.payloadMode = OCIdle;
         NSString *description = @{@"full":OCText(@"Ruang penyimpanan tidak cukup.", @"There is not enough storage."),
             @"missing":OCText(@"Klip ini sudah tidak tersedia.", @"This clip is no longer available."), @"collection_name":OCText(@"Nama koleksi kosong, terlalu panjang, atau sudah dipakai.", @"The collection name is empty, too long, or already in use."),
@@ -988,15 +980,16 @@ static const NSUInteger CatalogPrefetchRows = 12;
         self.catalogHasMore = [catalog[@"has_more"] boolValue];
         self.clips = self.catalogAppending ? [self.clips arrayByAddingObjectsFromArray:page] : page;
         OCResults *result = self.activeResults;
-        BOOL query = self.activeSearch.stringValue.length > 0;
+        BOOL query = self.activeSearch.stringValue.length || self.kindFilter.length;
         NSString *title = query ? OCText(@"Tidak ada hasil", @"No results") : self.activeTab ? OCText(@"Koleksi masih kosong", @"This collection is empty") : OCText(@"Belum ada klip", @"No clips yet");
         NSString *detail = nil;
         NSString *symbol = query ? @"magnifyingglass" : self.activeTab ? @"folder" : @"doc.on.clipboard";
         if (query) {
-            detail = OCText(@"Coba kata kunci lain.", @"Try a different search term.");
+            detail = self.kindFilter.length ? OCText(@"Coba kata kunci lain atau ubah filter jenis.", @"Try a different search term or change the type filter.")
+                : OCText(@"Coba kata kunci lain.", @"Try a different search term.");
         } else if (self.activeTab) {
-            detail = OCText(@"Klik kanan klip di Riwayat, lalu pilih Tambahkan ke koleksi.",
-                            @"Right-click a clip in History, then choose Add to Collection.");
+            detail = OCText(@"Seret klip dari Riwayat ke tab ini, atau klik kanan klip lalu pilih Tambahkan ke koleksi.",
+                            @"Drag a clip from History to this tab, or right-click it and choose Add to Collection.");
         } else {
             detail = self.shortcutLabel.length
                 ? [NSString stringWithFormat:OCText(@"Salin teks atau gambar, lalu tekan %@.", @"Copy text or an image, then press %@."),self.shortcutLabel]
@@ -1048,6 +1041,8 @@ static const NSUInteger CatalogPrefetchRows = 12;
     self.activeTab = collectionID;
     self.revealTab = YES;
     self.search.stringValue = @"";
+    self.kindFilter = @"";
+    [self refreshFilter];
     [self refreshTabState];
     [self.tabs scrollSelectedToVisible];
     self.results.rows = @[];
@@ -1076,12 +1071,15 @@ static const NSUInteger CatalogPrefetchRows = 12;
 
 - (void)pick:(NSInteger)index in:(OCResults *)canvas action:(OCResultAction)action {
     if (canvas.actionsSuspended || index < 0 || (NSUInteger)index >= canvas.rows.count) return;
-    if (index != canvas.selected || action == OCResultExtendSelection || action == OCResultToggleSelection)
+    // An open preview follows a plain selection change.
+    BOOL follow = self.preview.shown && action == OCResultSelect && index != canvas.selected;
+    if (!follow && (index != canvas.selected || action == OCResultExtendSelection || action == OCResultToggleSelection))
         [self clearPreview];
     if (action == OCResultExtendSelection) [canvas extendSelectionTo:index];
     else if (action == OCResultToggleSelection) [canvas toggleSelectionAt:index];
     else canvas.selected = index;
     [canvas scrollRowToVisible:index];
+    if (follow) [self useSelected:OCPreview];
     if (action == OCResultConfirm) [self useSelected:OCPaste];
 }
 
@@ -1102,19 +1100,18 @@ static const NSUInteger CatalogPrefetchRows = 12;
     CGFloat leading = 3, trailing = 10;
     CGFloat width = ceil(NSWidth(button.frame)) + leading + trailing;
 
-    NSView *content = nil;
-    NSView *pill = OCGlassSurface(NSMakeRect(right-width,y,width,UndoPillHeight), view, UndoPillHeight/2, &content);
+    NSView *pill = OCFillSurface(NSMakeRect(right-width,y,width,UndoPillHeight), view, UndoPillHeight/2);
     pill.hidden = YES;
     // The button centres its contents, so shift its frame left to make the margins uneven.
     button.frame = NSMakeRect(0,0,width-(trailing-leading),UndoPillHeight);
-    [content addSubview:button];
+    [pill addSubview:button];
 
     // Centre the ring in the blank image's slot.
     NSRect slot = [button.cell imageRectForBounds:button.bounds];
     CGFloat inset = (UndoPillHeight - UndoCountdownSize) / 2;
     OCUndoCountdown *countdown = [[OCUndoCountdown alloc] initWithFrame:NSMakeRect(
         round(NSMidX(slot) - UndoCountdownSize/2), inset, UndoCountdownSize, UndoCountdownSize)];
-    [content addSubview:countdown];
+    [pill addSubview:countdown];
 
     self.undoPill = pill;
     self.undoButton = button;
@@ -1155,20 +1152,37 @@ static const NSUInteger CatalogPrefetchRows = 12;
 
 - (void)updateFooterSpace:(BOOL)visible {
     CGFloat footer = visible ? FooterHeight : 0;
-    if (self.openingBottomPanel || footer == self.reservedFooterHeight) return;
+    if (!self.footer) {
+        __weak OCPicker *weakSelf = self;
+        self.footer = [[OCSpring alloc] initWithResponse:0.3 precision:0.3 update:^(NSRect value) {
+            [weakSelf applyFooter:value.origin.x];
+        }];
+        self.footer.value = OCScalar(self.reservedFooterHeight);
+    }
+    if (footer == self.footer.target.origin.x) return;
+    if (self.panel.visible) {
+        [self.footer animateTo:OCScalar(footer) completion:nil];
+    } else {
+        self.footer.value = OCScalar(footer);
+        [self applyFooter:footer];
+    }
+}
+
+- (void)applyFooter:(CGFloat)footer {
+    if (!self.panel) return;
     self.reservedFooterHeight = footer;
-    NSRect frame = self.panel.frame;
+    NSRect frame = NSInsetRect(self.panel.frame,ShadowMargin,ShadowMargin);
     NSScreen *screen = self.panel.screen ?: ScreenAt(frame.origin);
     NSRect room = NSInsetRect(screen.visibleFrame,0,self.bottom ? BottomScreenInset : 12);
     BOOL keepBottom = self.bottom || self.compactAboveAnchor;
     CGFloat available = keepBottom ? NSMaxY(room)-NSMinY(frame) : NSMaxY(frame)-NSMinY(room);
-    CGFloat height = MIN(self.basePanelHeight+footer,MAX(self.basePanelHeight,available));
+    CGFloat height = round(MIN(self.basePanelHeight+footer,MAX(self.basePanelHeight,available)));
     if (!keepBottom) frame.origin.y = NSMaxY(frame)-height;
     frame.size.height = height;
-    [self.panel setFrame:frame display:NO];
+    [self.panel setFrame:NSInsetRect(frame,-ShadowMargin,-ShadowMargin) display:NO];
 
     NSRect viewport = self.scroll.frame;
-    CGFloat bottom = NSMinY(self.status.frame)+footer;
+    CGFloat bottom = NSMinY(self.status.frame)+round(footer);
     viewport.size.height = MAX(0,NSMaxY(viewport)-bottom);
     viewport.origin.y = bottom;
     self.scroll.frame = viewport;
@@ -1196,15 +1210,33 @@ static const NSUInteger CatalogPrefetchRows = 12;
     [self presentStatus:message warning:standing announce:NO];
 }
 
-// Failed action. Shown with a warning icon, announced to VoiceOver, and cleared after a while.
-- (void)setWarning:(NSString *)message {
-    uint64_t ticket = ++self.messageTicket;
-    [self presentStatus:message warning:YES announce:YES];
+- (BOOL)addDraggedClipsTo:(int64_t)collection {
+    NSArray<NSNumber *> *identifiers = self.results.draggedIDs;
+    if (!identifiers.count) return NO;
+    if (!OCSend(@{@"action":@"membership",@"ids":identifiers,@"collection":@(collection),@"add":@YES})) {
+        [self setWarning:OCText(@"Riwayat sedang sibuk. Coba lagi.", @"History is busy. Try again.")];
+        return NO;
+    }
+    [self setMessage:[NSString stringWithFormat:OCText(@"Ditambahkan ke %@.", @"Added to %@."),
+        [self collectionRowForID:collection][@"title"]]];
+    [self clearMessageAfter:3];
+    return YES;
+}
+
+- (void)clearMessageAfter:(int64_t)seconds {
+    uint64_t ticket = self.messageTicket;
     __weak OCPicker *weakSelf = self;
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 6 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, seconds * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
         OCPicker *picker = weakSelf;
         if (picker && picker.panel && picker.messageTicket == ticket) [picker setMessage:picker.recordingStatus];
     });
+}
+
+// Failed action. Shown with a warning icon, announced to VoiceOver, and cleared after a while.
+- (void)setWarning:(NSString *)message {
+    self.messageTicket++;
+    [self presentStatus:message warning:YES announce:YES];
+    [self clearMessageAfter:6];
 }
 
 - (void)presentStatus:(NSString *)message warning:(BOOL)warning announce:(BOOL)announce {
@@ -1231,7 +1263,7 @@ static const NSUInteger CatalogPrefetchRows = 12;
         label.attributedStringValue = content;
     } else {
         label.font = [NSFont systemFontOfSize:11 weight:NSFontWeightMedium];
-        label.textColor = NSColor.secondaryLabelColor;
+        label.textColor = OCPanelSecondaryColor();
         label.stringValue = text;
     }
     label.accessibilityLabel = warning ? [OCText(@"Peringatan: ", @"Warning: ") stringByAppendingString:text] : nil;
@@ -1332,7 +1364,7 @@ static const NSUInteger CatalogPrefetchRows = 12;
     self.payloadMode = mode;
     uint64_t ticket = self.payloadTicket = ++self.nextPayloadTicket;
     if (!OCSend(@{@"action":@"payload",@"id":@(identifier),@"ticket":@(ticket)})) {
-        self.payloadMode = OCIdle;
+        [self clearPreview];
         [self setWarning:OCText(@"Riwayat sedang sibuk. Coba lagi.", @"History is busy. Try again.")];
     }
 }
@@ -1361,25 +1393,31 @@ static const NSUInteger CatalogPrefetchRows = 12;
         [[self selectedIn:self.activeResults][@"id"] longLongValue] != clip) return;
     OCPayloadMode mode = self.payloadMode;
     self.payloadMode = OCIdle;
-    if (mode == OCPaste) {
-        BOOL direct = CGPreflightPostEventAccess();
+    if (mode == OCPaste || mode == OCCopy) {
+        BOOL direct = mode == OCPaste && CGPreflightPostEventAccess();
         if (direct && ![self canPasteToOrigin]) return;
         NSInteger version;
         if (self.prepareClipboardWrite && !self.prepareClipboardWrite()) {
-            [self setWarning:OCText(@"Clipboard sedang direkam. Coba tempel lagi sebentar.", @"The clipboard is being captured. Try pasting again in a moment.")];
+            [self setWarning:OCText(@"Clipboard sedang direkam. Coba lagi sebentar.", @"The clipboard is being captured. Try again in a moment.")];
             return;
         }
         if (!OCWriteClipboard(parts,&version)) {
-            [self setWarning:OCText(@"Klip gagal disiapkan untuk ditempel.", @"Could not prepare the clip for pasting.")];
+            [self setWarning:OCText(@"Klip gagal disalin ke clipboard.", @"Could not copy the clip to the clipboard.")];
             return;
         }
         NSRunningApplication *destination = self.origin;
         NSScreen *screen = self.activePanel.screen;
         [self dismissRestoringFocus:YES animate:!direct];
+        if (mode == OCCopy) {
+            [self showToast:OCText(@"Disalin ke clipboard.", @"Copied to the clipboard.") onScreen:screen];
+            if (!OCSend(@{@"action":@"pasted",@"id":@(clip)}))
+                NSLog(@"OpenClipboard could not update the copied clip's position in history.");
+            return;
+        }
         if (!direct) {
             // No permission to send ⌘V: the clip is on the clipboard, so tell the user to paste it.
             [self showToast:OCAccessibilityReady() ? OCText(@"Disalin. Tekan ⌘V untuk menempel.", @"Copied. Press ⌘V to paste.")
-                : OCText(@"Disalin. Tekan ⌘V. Aktifkan Accessibility untuk tempel otomatis.", @"Copied. Press ⌘V. Enable Accessibility to paste automatically.") onScreen:screen];
+                : OCText(@"Disalin. Tekan ⌘V. Aktifkan Aksesibilitas untuk tempel otomatis.", @"Copied. Press ⌘V. Enable Accessibility to paste automatically.") onScreen:screen];
             return;
         }
         uint64_t token = self.panelToken;
@@ -1410,19 +1448,19 @@ static const NSUInteger CatalogPrefetchRows = 12;
     toast.level = NSFloatingWindowLevel;
     toast.opaque = NO;
     toast.backgroundColor = NSColor.clearColor;
-    toast.hasShadow = YES;
     toast.ignoresMouseEvents = YES;
     toast.collectionBehavior = NSWindowCollectionBehaviorMoveToActiveSpace |
         NSWindowCollectionBehaviorFullScreenAuxiliary | NSWindowCollectionBehaviorTransient;
-    NSVisualEffectView *background = [[NSVisualEffectView alloc] initWithFrame:NSMakeRect(0,0,width,height)];
-    background.material = NSVisualEffectMaterialPopover;
-    background.blendingMode = NSVisualEffectBlendingModeBehindWindow;
-    background.state = NSVisualEffectStateActive;
-    background.maskImage = GlassMask(background.bounds.size,height/2);
+    NSView *stage = PrepareSurfaceWindow(toast,frame);
+    NSView *background = nil;
+    OCGlassSurface(stage.bounds,stage,height/2,NO,&background);
     label.alignment = NSTextAlignmentCenter;
     label.frame = NSMakeRect(18,(height-18)/2,width-36,18);
     [background addSubview:label];
-    toast.contentView = background;
+    OCPanelMotion *motion = [[OCPanelMotion alloc] initWithPanel:toast slide:16 scale:0.94
+        pivot:NSMakePoint(ShadowMargin+width/2,ShadowMargin+height)];
+    self.toastMotion = motion;
+    [motion presentFrom:0];
     self.toast = toast;
     [toast orderFrontRegardless];
     NSAccessibilityPostNotificationWithUserInfo(NSApp,NSAccessibilityAnnouncementRequestedNotification,
@@ -1433,20 +1471,11 @@ static const NSUInteger CatalogPrefetchRows = 12;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 2800 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
         OCPicker *picker = weakSelf;
         if (!picker || picker.toastTicket != ticket) return;
-        NSPanel *visibleToast = picker.toast;
-        if (NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion) {
-            [visibleToast orderOut:nil];
-            picker.toast = nil;
-            return;
-        }
-        [NSAnimationContext runAnimationGroup:^(NSAnimationContext *context) {
-            context.duration = FeedbackFadeDuration;
-            context.timingFunction = [CAMediaTimingFunction functionWithControlPoints:0.23 :1 :0.32 :1];
-            visibleToast.animator.alphaValue = 0;
-        } completionHandler:^{
-            [visibleToast orderOut:nil];
+        [motion dismiss:^{
             OCPicker *currentPicker = weakSelf;
-            if (currentPicker.toast == visibleToast) currentPicker.toast = nil;
+            if (currentPicker.toast != motion.panel) return;
+            currentPicker.toast = nil;
+            currentPicker.toastMotion = nil;
         }];
     });
 }
@@ -1482,7 +1511,8 @@ static const NSUInteger CatalogPrefetchRows = 12;
 }
 
 - (void)showPreview:(NSArray<NSDictionary *> *)parts {
-    [self clearPreview];
+    BOOL replacing = self.preview.shown;
+    if (!replacing) [self clearPreview];
     NSRect available = (self.activePanel.screen ?: NSScreen.mainScreen).visibleFrame;
     NSSize size = NSMakeSize(floor(MIN(640, NSWidth(available) * 0.72)),
                              floor(MIN(460, NSHeight(available) * 0.55)));
@@ -1542,16 +1572,23 @@ static const NSUInteger CatalogPrefetchRows = 12;
         scroll.drawsBackground = NO;
         [view addSubview:scroll];
     }
+    OCResults *results = self.activeResults;
+    [results finishScrolling];
+    NSRect clipRect = [results rowFrame:results.selected];
+    if (!NSIntersectsRect(clipRect, results.visibleRect)) [results scrollRectToVisible:clipRect];
+    NSRect visibleClip = NSIntersectionRect(clipRect, results.visibleRect);
+    if (replacing) {
+        self.preview.contentViewController = controller;
+        self.preview.contentSize = size;
+        self.preview.positioningRect = visibleClip;
+        return;
+    }
     self.preview = [NSPopover new];
     self.preview.animates = !NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion;
     self.preview.behavior = NSPopoverBehaviorTransient;
     self.preview.delegate = self;
     self.preview.contentViewController = controller;
     self.preview.contentSize = size;
-    OCResults *results = self.activeResults;
-    NSRect clipRect = [results rowFrame:results.selected];
-    if (!NSIntersectsRect(clipRect, results.visibleRect)) [results scrollRectToVisible:clipRect];
-    NSRect visibleClip = NSIntersectionRect(clipRect, results.visibleRect);
     [self.preview showRelativeToRect:visibleClip ofView:results
                       preferredEdge:self.bottom ? NSRectEdgeMaxY : NSRectEdgeMaxX];
 }
@@ -1629,6 +1666,14 @@ static const NSUInteger CatalogPrefetchRows = 12;
             return nil;
         }
     }
+    if (flags == NSEventModifierFlagCommand && event.window == window && results.selected >= 0 &&
+        (resultFocused || emptySearch) && (key == kVK_ANSI_C || key == kVK_ANSI_P || key == kVK_ANSI_K)) {
+        if (event.isARepeat) return nil;
+        if (key == kVK_ANSI_C) [self copySelected:nil];
+        else if (key == kVK_ANSI_P) [self togglePinned:nil];
+        else [self showClipActions];
+        return nil;
+    }
     if (resultFocused && !preview && event.window == window &&
         !(flags & (NSEventModifierFlagCommand | NSEventModifierFlagControl)) &&
         [self focusSearchForTyping:event inWindow:window field:search]) {
@@ -1674,6 +1719,7 @@ static const NSUInteger CatalogPrefetchRows = 12;
         NSMutableArray<NSView *> *order = [NSMutableArray arrayWithObject:search];
         if (results.rows.count) [order addObject:results];
         [order addObject:self.tabs];
+        if (self.filter) [order addObject:self.filter];
         [order addObject:self.action];
         if (undoButton && !undoButton.hidden && undoButton.enabled) [order addObject:undoButton];
         NSUInteger index = searchFocused ? 0 : [order indexOfObjectIdenticalTo:(NSView *)focused];
@@ -1689,7 +1735,7 @@ static const NSUInteger CatalogPrefetchRows = 12;
             if (self.catalogFailed) [self fetchCatalog];
             return nil;
         }
-        if (focused == self.action || (undoButton && focused == undoButton)) {
+        if (focused == self.action || focused == self.filter || (undoButton && focused == undoButton)) {
             [(NSButton *)focused performClick:nil];
             return nil;
         }
@@ -1730,6 +1776,13 @@ static const NSUInteger CatalogPrefetchRows = 12;
     return item;
 }
 
+- (NSMenuItem *)item:(NSString *)title action:(SEL)action value:(id)value key:(NSString *)key flags:(NSEventModifierFlags)flags {
+    NSMenuItem *item = [self item:title action:action value:value];
+    item.keyEquivalent = key;
+    item.keyEquivalentModifierMask = flags;
+    return item;
+}
+
 - (void)actions:(NSButton *)sender {
     NSMenu *menu = [[NSMenu alloc] initWithTitle:OCText(@"Tindakan", @"Actions")];
     for (NSInteger i = 0; i < self.tabs.tabCount; i++) {
@@ -1764,6 +1817,42 @@ static const NSUInteger CatalogPrefetchRows = 12;
     [menu addItem:NSMenuItem.separatorItem];
     [menu addItem:[self item:OCText(@"Keluar", @"Quit") action:@selector(quitApp:) value:nil]];
     [menu popUpMenuPositioningItem:nil atLocation:NSMakePoint(0,0) inView:sender];
+}
+
+static NSArray<NSDictionary *> *KindChoices(void) {
+    return @[@{@"key":@"",@"title":OCText(@"Semua jenis", @"All types")}, @{@"key":@"teks",@"title":OCText(@"Teks", @"Text")},
+        @{@"key":@"url",@"title":OCText(@"Tautan", @"Link")}, @{@"key":@"gambar",@"title":OCText(@"Gambar", @"Image")},
+        @{@"key":@"warna",@"title":OCText(@"Warna", @"Color")}, @{@"key":@"kode",@"title":OCText(@"Kode", @"Code")},
+        @{@"key":@"json",@"title":@"JSON"}];
+}
+
+- (void)refreshFilter {
+    NSString *title = @"";
+    for (NSDictionary *choice in KindChoices())
+        if ([choice[@"key"] isEqualToString:self.kindFilter]) title = choice[@"title"];
+    self.filter.contentTintColor = self.kindFilter.length ? NSColor.controlAccentColor : NSColor.labelColor;
+    self.filter.toolTip = [NSString stringWithFormat:OCText(@"Filter jenis: %@", @"Type filter: %@"),title];
+    [self.filter setAccessibilityLabel:self.filter.toolTip];
+}
+
+- (void)showFilter:(NSButton *)sender {
+    NSMenu *menu = [[NSMenu alloc] initWithTitle:OCText(@"Filter jenis", @"Type filter")];
+    for (NSDictionary *choice in KindChoices()) {
+        NSMenuItem *item = [self item:choice[@"title"] action:@selector(changeFilter:) value:choice[@"key"]];
+        item.state = [choice[@"key"] isEqualToString:self.kindFilter] ? NSControlStateValueOn : NSControlStateValueOff;
+        [menu addItem:item];
+    }
+    [menu popUpMenuPositioningItem:nil atLocation:NSMakePoint(0,0) inView:sender];
+}
+
+- (void)changeFilter:(NSMenuItem *)sender {
+    if (!self.panel || [self.kindFilter isEqualToString:sender.representedObject]) return;
+    self.kindFilter = sender.representedObject;
+    [self refreshFilter];
+    [self clearPreview];
+    [self suspendResultActions];
+    [self.panel makeFirstResponder:self.results];
+    [self fetchCatalog];
 }
 
 - (void)settings:(id)sender { if (self.openSettings) self.openSettings(); }
@@ -1841,22 +1930,38 @@ static const NSUInteger CatalogPrefetchRows = 12;
         [self addCollectionActionsFor:row toMenu:menu];
         return menu;
     }
-    NSNumber *identifier = row[@"id"];
+    // Actions cover the whole selection when the clip is part of it.
+    NSArray<NSDictionary *> *rows = self.selectedRows;
+    if (![[rows valueForKey:@"id"] containsObject:row[@"id"]]) rows = @[row];
+    NSArray<NSNumber *> *identifiers = [rows valueForKey:@"id"];
+    BOOL single = rows.count == 1;
     NSMenu *menu = [[NSMenu alloc] initWithTitle:OCText(@"Tindakan klip", @"Clip Actions")];
-    BOOL pinned = [row[@"pinned"] boolValue];
-    [menu addItem:[self item:pinned ? OCText(@"Lepas sematan", @"Unpin") : OCText(@"Sematkan", @"Pin")
-        action:@selector(runMenuAction:) value:@{@"action":@"pin",@"id":identifier,@"pinned":(pinned ? @NO : @YES)}]];
-    [menu addItem:[self item:OCText(@"Pratinjau", @"Preview") action:@selector(previewMenu:) value:nil]];
+    if (single) {
+        [menu addItem:[self item:OCText(@"Tempel", @"Paste") action:@selector(pasteMenu:) value:nil key:@"\r" flags:0]];
+        [menu addItem:[self item:OCText(@"Salin", @"Copy") action:@selector(copySelected:) value:nil
+            key:@"c" flags:NSEventModifierFlagCommand]];
+        [menu addItem:[self item:OCText(@"Pratinjau", @"Preview") action:@selector(previewMenu:) value:nil key:@" " flags:0]];
+        [menu addItem:NSMenuItem.separatorItem];
+    }
+
+    BOOL pinned = ![[rows valueForKey:@"pinned"] containsObject:@NO];
+    NSString *pinTitle = single
+        ? (pinned ? OCText(@"Lepas sematan", @"Unpin") : OCText(@"Sematkan", @"Pin"))
+        : [NSString stringWithFormat:pinned ? OCText(@"Lepas %lu sematan", @"Unpin %lu Clips")
+            : OCText(@"Sematkan %lu klip", @"Pin %lu Clips"),(unsigned long)rows.count];
+    [menu addItem:[self item:pinTitle action:@selector(togglePinned:) value:nil key:@"p" flags:NSEventModifierFlagCommand]];
 
     if (self.collections.count) {
         NSMenu *collections = [[NSMenu alloc] initWithTitle:OCText(@"Koleksi", @"Collections")];
         for (NSDictionary *collection in self.collections) {
             NSNumber *collectionID = collection[@"id"];
-            BOOL member = [row[@"collections"] containsObject:collectionID];
+            NSUInteger members = 0;
+            for (NSDictionary *clip in rows) if ([clip[@"collections"] containsObject:collectionID]) members++;
+            BOOL all = members == rows.count;
             NSMenuItem *choice = [self item:collection[@"name"] action:@selector(runMenuAction:)
-                value:@{@"action":@"membership",@"id":identifier,@"collection":collectionID,@"add":(member ? @NO : @YES)}];
+                value:@{@"action":@"membership",@"ids":identifiers,@"collection":collectionID,@"add":(all ? @NO : @YES)}];
             SetCollectionColorDot(choice,collection[@"color"],collectionID.longLongValue);
-            choice.state = member ? NSControlStateValueOn : NSControlStateValueOff;
+            choice.state = all ? NSControlStateValueOn : members ? NSControlStateValueMixed : NSControlStateValueOff;
             [collections addItem:choice];
         }
         NSMenuItem *assigned = [[NSMenuItem alloc] initWithTitle:OCText(@"Tambahkan ke koleksi", @"Add to Collection") action:nil keyEquivalent:@""];
@@ -1865,8 +1970,13 @@ static const NSUInteger CatalogPrefetchRows = 12;
     }
     if (self.activeTab) {
         [menu addItem:[self item:OCText(@"Keluarkan dari koleksi", @"Remove from Collection") action:@selector(runMenuAction:)
-            value:@{@"action":@"membership",@"id":identifier,@"collection":@(self.activeTab),@"add":@NO}]];
+            value:@{@"action":@"membership",@"ids":identifiers,@"collection":@(self.activeTab),@"add":@NO}]];
     }
+
+    [menu addItem:NSMenuItem.separatorItem];
+    NSString *deleteTitle = single ? OCText(@"Hapus", @"Delete")
+        : [NSString stringWithFormat:OCText(@"Hapus %lu klip", @"Delete %lu Clips"),(unsigned long)rows.count];
+    [menu addItem:[self item:deleteTitle action:@selector(deleteMenu:) value:nil key:@"\b" flags:0]];
     return menu;
 }
 
@@ -1874,9 +1984,38 @@ static const NSUInteger CatalogPrefetchRows = 12;
     OCResults *results = self.activeResults;
     NSDictionary *row = [self selectedIn:results];
     if (!row) return;
+    [results finishScrolling];
     NSRect rect = [results rowFrame:results.selected];
     [[self contextFor:row] popUpMenuPositioningItem:nil
         atLocation:NSMakePoint(NSMinX(rect)+12, NSMaxY(rect)) inView:results];
+}
+
+- (NSArray<NSDictionary *> *)selectedRows {
+    OCResults *results = self.activeResults;
+    NSMutableArray<NSDictionary *> *rows = [NSMutableArray array];
+    [results.selectedIndexes enumerateIndexesUsingBlock:^(NSUInteger index, __unused BOOL *stop) {
+        if (index < results.rows.count) [rows addObject:results.rows[index]];
+    }];
+    return rows;
+}
+
+- (void)pasteMenu:(id)sender { [self useSelected:OCPaste]; }
+- (void)deleteMenu:(id)sender { [self deleteSelected]; }
+
+- (void)copySelected:(id)sender {
+    if (self.selectedRows.count > 1) {
+        [self setWarning:OCText(@"Pilih satu klip untuk disalin.", @"Select one clip to copy.")];
+        return;
+    }
+    [self useSelected:OCCopy];
+}
+
+// Pins the whole selection, or unpins it when every clip is already pinned.
+- (void)togglePinned:(id)sender {
+    NSArray<NSDictionary *> *rows = self.selectedRows;
+    if (!rows.count || self.activeResults.actionsSuspended) return;
+    BOOL pin = [[rows valueForKey:@"pinned"] containsObject:@NO];
+    [self sendAction:@{@"action":@"pin",@"ids":[rows valueForKey:@"id"],@"pinned":pin ? @YES : @NO}];
 }
 
 - (void)previewMenu:(id)sender { [self useSelected:OCPreview]; }
@@ -1910,10 +2049,10 @@ static const NSUInteger CatalogPrefetchRows = 12;
                 if (picker && picker.deleteConfirmTicket == ticket) picker.pendingDeleteIDs = nil;
             });
             [self setWarning:protectedCount == 1
-                ? OCText(@"Klip ada di koleksi. Tekan Delete lagi untuk menghapus.",
-                         @"Clip is in a collection. Press Delete again to remove it.")
-                : [NSString stringWithFormat:OCText(@"%lu klip ada di koleksi. Tekan Delete lagi untuk menghapus.",
-                                                    @"%lu clips are in collections. Press Delete again to remove them."),
+                ? OCText(@"Klip ada di koleksi. Hapus sekali lagi untuk mengonfirmasi.",
+                         @"Clip is in a collection. Delete again to confirm.")
+                : [NSString stringWithFormat:OCText(@"%lu klip ada di koleksi. Hapus sekali lagi untuk mengonfirmasi.",
+                                                    @"%lu clips are in collections. Delete again to confirm."),
                     (unsigned long)protectedCount]];
             return;
         }

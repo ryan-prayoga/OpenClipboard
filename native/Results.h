@@ -7,6 +7,9 @@ typedef NS_ENUM(NSUInteger, OCResultAction) {
     OCResultToggleSelection,
 };
 
+// Marks drags that started in the results, so collection tabs accept only those.
+extern NSPasteboardType const OCClipDragType;
+
 @interface OCResults : NSView
 + (CGFloat)cardViewportHeight;
 + (CGFloat)compactViewportHeightWithin:(CGFloat)available;
@@ -19,6 +22,7 @@ typedef NS_ENUM(NSUInteger, OCResultAction) {
 @property(nonatomic, copy) NSDictionary<NSNumber *, NSDictionary *> *collectionInfo;
 @property(nonatomic) NSInteger selected;
 @property(nonatomic, copy, readonly) NSIndexSet *selectedIndexes;
+@property(nonatomic, copy, readonly) NSArray<NSNumber *> *draggedIDs; // set while a drag is in progress
 - (void)showEmptyTitle:(NSString *)title detail:(NSString *)detail symbol:(NSString *)symbol announce:(BOOL)announce;
 @property(nonatomic, copy) void (^picked)(NSInteger index, OCResultAction action);
 @property(nonatomic, copy) NSMenu *(^contextMenu)(NSInteger index);
@@ -28,6 +32,8 @@ typedef NS_ENUM(NSUInteger, OCResultAction) {
 - (NSRect)rowFrame:(NSInteger)index;
 - (void)scrollRowToVisible:(NSInteger)index;
 - (void)layoutRows;
+- (void)scrollBy:(CGFloat)distance;   // one wheel step along the scroll axis
+- (void)finishScrolling;               // jump to where an animated scroll is heading
 - (void)invalidateClip:(NSNumber *)identifier;
 - (void)extendSelectionTo:(NSInteger)index;
 - (void)toggleSelectionAt:(NSInteger)index;

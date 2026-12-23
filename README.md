@@ -20,9 +20,9 @@ Rilis ini belum dinotariskan oleh Apple. Jika macOS memblokir saat pertama dibuk
 
 ## Dua tampilan riwayat
 
-Di macOS 26 ke atas, Liquid Glass aktif secara bawaan seperti pada screenshot di bawah. Matikan **Gunakan Liquid Glass** di tab **Umum** untuk memakai latar buram. Di macOS 13, 14, dan 15, latar buram otomatis dipakai.
+Di macOS 26 ke atas, Liquid Glass aktif secara bawaan seperti pada screenshot di bawah. Matikan **Gunakan Liquid Glass** di tab **Tampilan** untuk memakai latar buram. Di macOS 13, 14, dan 15, latar buram otomatis dipakai.
 
-Popup muncul di dekat kursor teks jika izin Accessibility aktif. Pilih koleksi dari sisi kiri. Klip gambar di daftar menampilkan miniatur dan ukuran dalam piksel.
+Popup muncul di dekat kursor teks jika izin Aksesibilitas aktif. Pilih koleksi dari sisi kiri. Klip gambar di daftar menampilkan miniatur dan ukuran dalam piksel.
 
 <p align="center">
   <img src="docs/screenshots/popup.png" alt="Popup riwayat dengan miniatur klip Gambar berukuran 1024 × 1024 piksel" width="520">
@@ -34,15 +34,20 @@ Kalau lebih suka melihat isi klip sebagai kartu, pilih **Panel bawah layar** di 
 
 ## Cara pakai
 
-1. Buka OpenClipboard dari Finder atau Spotlight. Setelah Pengaturan muncul, kamu bisa kembali ke aplikasi tempat kamu bekerja.
+1. Buka OpenClipboard dari Finder atau Spotlight. Tab **Mulai** merangkum cara pakainya dan menampilkan status izin. Setelah itu, kamu bisa kembali ke aplikasi tempat kamu bekerja.
 2. Salin seperti biasa, lalu tekan <kbd>⌘⇧V</kbd> untuk membuka riwayat. Langsung ketik untuk mencari atau pakai tombol panah untuk berpindah klip.
-3. Tekan <kbd>Enter</kbd> untuk memakai klip terpilih. Dengan izin Accessibility, OpenClipboard langsung menempelkannya ke aplikasi asal. Tanpa izin itu, klip disalin dan bisa kamu tempel dengan <kbd>⌘V</kbd>.
+3. Tekan <kbd>Enter</kbd> untuk memakai klip terpilih. Dengan izin Aksesibilitas, OpenClipboard langsung menempelkannya ke aplikasi asal. Tanpa izin itu, klip disalin dan bisa kamu tempel dengan <kbd>⌘V</kbd>.
 
 | Tombol di riwayat | Aksi |
 | --- | --- |
 | <kbd>Spasi</kbd> | Buka pratinjau klip |
+| <kbd>⌘C</kbd> | Salin klip tanpa menempelkannya |
+| <kbd>⌘P</kbd> | Sematkan atau lepas sematan klip terpilih |
+| <kbd>⌘K</kbd> | Buka menu tindakan klip |
 | <kbd>⌫</kbd> | Hapus klip terpilih |
 | <kbd>Esc</kbd> | Tutup riwayat |
+
+Pencarian mencocokkan semua kata tanpa memperhatikan urutannya. Tombol filter di sebelah kolom pencarian menampilkan satu jenis klip saja, misalnya gambar atau tautan. Pilih beberapa klip dengan <kbd>⇧</kbd> atau <kbd>⌘</kbd> untuk menyematkan, menghapus, atau memasukkannya ke koleksi sekaligus.
 
 Sematkan potongan teks yang sering dipakai, misalnya alamat pengiriman atau jawaban untuk pertanyaan yang berulang. Kalau beberapa klip berkaitan, buat koleksi dari tombol **+**. Klip bisa diseret ke tab koleksi, dan tiap koleksi bisa diberi warna.
 
@@ -54,15 +59,17 @@ OpenClipboard menyimpan gambar yang tersedia di clipboard sebagai PNG atau TIFF,
 
 ## Pengaturan dan privasi
 
-Di tab **Umum**, kamu bisa mengganti pintasan global, memilih tampilan riwayat, mengatur Liquid Glass, dan mengaktifkan **Jalankan saat login**.
+Tab **Umum** berisi pilihan bahasa, **Jalankan saat login**, dan pembaruan. Ganti pintasan global di tab **Pintasan**, lalu atur posisi panel dan Liquid Glass di tab **Tampilan**.
 
 <p align="center">
-  <img src="docs/screenshots/pengaturan.png" alt="Tab Umum dengan pengaturan pintasan, tampilan riwayat, Liquid Glass, dan jalankan saat login" width="712">
+  <img src="docs/screenshots/pengaturan.png" alt="Tab Mulai dengan tiga langkah pemakaian dan status izin Aksesibilitas" width="712">
 </p>
 
-Riwayat disimpan secara lokal di `~/Library/Application Support/OpenClipboard/history.sqlite3`. Dari tab **Riwayat**, kamu bisa mengatur durasi simpan klip biasa. Kuota 256 MiB mencakup isi klip dan thumbnail lokal. Saat kuota penuh, OpenClipboard menghapus klip biasa yang paling lama disalin untuk menyediakan ruang. Klip sematan dan klip di koleksi dilindungi dari penghapusan otomatis.
+Riwayat disimpan secara lokal di `~/Library/Application Support/OpenClipboard/history.sqlite3`. Dari tab **Riwayat**, kamu bisa melihat ruang yang terpakai dan mengatur durasi simpan klip biasa. Kuota 256 MiB mencakup isi klip dan thumbnail lokal. Saat kuota penuh, OpenClipboard menghapus klip biasa yang paling lama disalin untuk menyediakan ruang. Klip sematan dan klip di koleksi dilindungi dari penghapusan otomatis.
 
-Gunakan tab **Privasi** untuk mengecualikan aplikasi tertentu dari riwayat clipboard.
+File dari Finder dan format teks seperti huruf tebal tidak disimpan.
+
+Gunakan tab **Privasi** untuk mengecualikan aplikasi tertentu dari riwayat clipboard. Selama ada aplikasi yang dikecualikan, salinan tepat setelah pindah aplikasi atau yang sumbernya tidak jelas juga dilewati.
 
 ## Build dari source
 

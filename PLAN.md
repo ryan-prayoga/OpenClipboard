@@ -12,12 +12,14 @@ Target pengujian pertama adalah Mac Apple Silicon dengan macOS 27.2.1. Bundle `.
 
 | Bagian | Kontrol |
 | --- | --- |
-| **Mulai** | Tiga langkah pemakaian dan status tempel otomatis (Accessibility). Tampil pertama kali Pengaturan dibuka. |
-| **Umum** | **Shortcut global**, **Tampilan clipboard**, dan **Jalankan saat login**. |
+| **Mulai** | Tiga langkah pemakaian dan status tempel otomatis (Aksesibilitas). Tampil pertama kali Pengaturan dibuka. |
+| **Umum** | Bahasa, **Jalankan saat login**, dan pembaruan aplikasi. |
+| **Tampilan** | **Tampilan clipboard** dan Liquid Glass. |
+| **Pintasan** | **Shortcut global** dan daftar tombol di panel clipboard. |
 | **Riwayat** | Status perekaman, batas klip riwayat biasa, penggunaan penyimpanan, **Bersihkan riwayat…**, dan **Hapus semua klip…**. |
 | **Privasi** | Daftar aplikasi yang dikecualikan, **Deteksi pola sensitif**, serta status dan aksi untuk izin clipboard dan Accessibility. |
 
-**Shortcut global** bawaan **`⌘⇧V` (Command–Shift–V)** membuka tampilan clipboard yang dipilih. Klik **Ubah…** dan tekan kombinasi baru, atau gunakan **Pulihkan bawaan** untuk memilih `⌘⇧V` lagi. Jika kombinasinya berubah, daftarkan kombinasi baru sebelum melepas kombinasi lama dan simpan perubahan setelah pendaftaran berhasil. Saat pendaftaran gagal, tampilkan pesan di Pengaturan, pertahankan kombinasi yang masih aktif, dan beri jalan untuk memilih kombinasi lain. Saat aplikasi dibuka tanpa shortcut aktif, pengaturan shortcut menjadi bagian yang langsung terlihat pada pembukaan manual.
+**Shortcut global** bawaan **`⌘⇧V` (Command–Shift–V)** membuka tampilan clipboard yang dipilih. Klik **Ubah…** dan tekan kombinasi baru, atau gunakan **Pulihkan bawaan** untuk memilih `⌘⇧V` lagi. Jika kombinasinya berubah, daftarkan kombinasi baru sebelum melepas kombinasi lama dan simpan perubahan setelah pendaftaran berhasil. Saat pendaftaran gagal, tampilkan pesan di Pengaturan, pertahankan kombinasi yang masih aktif, dan beri jalan untuk memilih kombinasi lain. Saat aplikasi berjalan tanpa shortcut aktif, Pengaturan langsung terbuka di tab Pintasan, termasuk setelah dimulai oleh login.
 
 **Tampilan clipboard** disimpan dan dipakai setiap kali shortcut global membuka OpenClipboard.
 
@@ -26,7 +28,7 @@ Target pengujian pertama adalah Mac Apple Silicon dengan macOS 27.2.1. Bundle `.
 | **Dekat kursor teks** (bawaan) | Buka daftar ringkas dekat caret. Gunakan posisi pointer saat posisi caret tidak tersedia. |
 | **Panel bawah layar** | Buka panel selebar layar di tepi bawah monitor tempat pointer berada. Tampilkan klip sebagai deretan kartu yang dapat digulir horizontal. |
 
-**Jalankan saat login** awalnya nonaktif. Tampilkan status pendaftaran dari macOS dan tautan ke pengaturan login jika perlu persetujuan. Saat dimulai oleh login, aplikasi berjalan di latar belakang. Saat dibuka secara manual, tampilkan Pengaturan untuk pemulihan dan perubahan preferensi. Gunakan `SMAppService.mainApp` dan uji pembukaan ulang lewat siklus AppKit. [Login item Apple](https://developer.apple.com/documentation/servicemanagement/smappservice/mainapp) · [Siklus AppKit](https://developer.apple.com/documentation/appkit/nsapplicationdelegate)
+**Jalankan saat login** awalnya nonaktif. Tampilkan status pendaftaran dari macOS dan tautan ke pengaturan login jika perlu persetujuan. Saat dimulai oleh login, aplikasi berjalan di latar belakang kecuali shortcut gagal didaftarkan. Saat dibuka secara manual, tampilkan Pengaturan untuk pemulihan dan perubahan preferensi. Gunakan `SMAppService.mainApp` dan uji pembukaan ulang lewat siklus AppKit. [Login item Apple](https://developer.apple.com/documentation/servicemanagement/smappservice/mainapp) · [Siklus AppKit](https://developer.apple.com/documentation/appkit/nsapplicationdelegate)
 
 ### Perekaman dan izin
 
@@ -43,7 +45,8 @@ Target pengujian pertama adalah Mac Apple Silicon dengan macOS 27.2.1. Bundle `.
 
 ### Panel bawah layar
 
-- Rentangkan panel Liquid Glass selebar monitor tempat pointer berada, dengan jarak vertikal dari Dock. Material native mengambil warna dan memburamkan jendela di belakang, sementara tepi kaca memakai gaya Clear. Saat pengurangan transparansi aktif, gunakan latar padat.
+- Rentangkan panel Liquid Glass selebar monitor tempat pointer berada, dengan jarak vertikal dari Dock. Di kedua panel, pencarian, saringan, tab, dan tombol Tindakan berupa kaca terpisah yang melayang di atas satu permukaan kaca berisi hasil. Kaca memakai gaya Regular; permukaan hasil diberi lapisan tipis agar teks tetap terbaca. Saat pengurangan transparansi aktif, gunakan latar padat.
+- Gerakkan panel, sorotan pilihan, tab, gulir papan ketik, dan perubahan daftar dengan pegas tanpa pantulan yang bisa berganti arah di tengah jalan. Popup membesar dari caret, panel bawah naik dari tepi layar. Saat pengurangan gerakan aktif, langsung ke posisi akhir.
 - Bilah atas memuat pencarian, strip tab, dan menu **⋯**. Strip berisi tab **Riwayat**, satu tab per koleksi (titik warna dan nama, terpotong dengan elipsis), dan tombol **+**. Memilih tab langsung menampilkan klipnya di panel yang sama; strip bisa digulir dan tab aktif selalu terlihat.
 - Isi kartu menyesuaikan jenis klip, misalnya pratinjau gambar, cuplikan teks, atau swatch warna. Tampilkan jenis dan waktu salin sebagai metadata ringkas. Kartu terpilih memakai indikator warna aksen sistem dan otomatis masuk ke area terlihat saat pengguna berpindah dengan keyboard.
 - Roda mouse biasa dan gestur horizontal trackpad dapat menggulir deretan kartu. Saat panel terbuka, `←` dan `→` langsung berpindah kartu. Bila pencarian memiliki fokus dan berisi teks, tekan `Tab` untuk kembali memfokuskan deretan kartu.
@@ -70,6 +73,9 @@ Saat panel dibuka, fokus dimulai di hasil dan klip pertama terpilih jika tersedi
 | `⌘1`…`⌘9` | Lompat ke tab ke-n (1 = Riwayat). Tidak melakukan apa-apa bila tab itu tidak ada. |
 | `⌘←` / `⌘→` | Di panel bawah, pindah ke tab sebelumnya atau berikutnya (tanpa wrap). Di popup berfungsi sebagai alias `⌘↑` / `⌘↓`. |
 | `⌘↑` / `⌘↓` | Di popup, pindah ke tab sebelumnya atau berikutnya (tanpa wrap). Di panel bawah berfungsi sebagai alias `⌘←` / `⌘→`. |
+| `⌘C` | Salin klip terpilih tanpa menempelkannya. |
+| `⌘P` | Sematkan semua klip terpilih, atau lepas sematannya jika semuanya sudah disematkan. |
+| `⌘K` / `⇧F10` | Buka menu tindakan klip. |
 | `Delete` / `⌫` | Hapus klip terpilih saat hasil memiliki fokus. Di kolom pencarian, tombol ini menghapus teks. |
 | **Urungkan** / `⌘Z` | Pulihkan penghapusan klip terakhir dalam 10 detik. Pintasan berlaku saat hasil memiliki fokus. |
 | `→` | Di panel bawah, pilih kartu berikutnya saat pencarian kosong atau fokus ada di kartu. Di popup hanya menggerakkan caret di pencarian. |
@@ -120,7 +126,7 @@ Satu tindakan salin menjadi satu klip, termasuk jika pasteboard menyediakan bebe
 - **Shortcut dan posisi.** Daftarkan shortcut dengan `global-hotkey`. Pilihan tampilan menentukan posisi sebelum panel mengambil fokus. Untuk popup dekat caret, ambil elemen fokus dan `kAXSelectedTextRangeAttribute`, lalu coba baca `kAXBoundsForRangeParameterizedAttribute`. Batasi waktu panggilan Accessibility dan validasi koordinat terhadap layar aktif. Minta izin Accessibility untuk posisi berbasis caret. Panel bawah memakai lebar penuh monitor tempat pointer berada dan bisa dibuka saat izin Accessibility ditolak. [Global hotkey](https://docs.rs/global-hotkey/latest/global_hotkey/) · [Apple Accessibility API](https://developer.apple.com/documentation/applicationservices/axuielement_h) · [Bounds for range](https://developer.apple.com/documentation/applicationservices/kaxboundsforrangeparameterizedattribute)
 - **Perekaman.** Cek `NSPasteboard.changeCount` tiap 125 ms dan baca data hanya saat berubah. Catat perubahan yang dibuat app saat mengembalikan klip untuk mencegah perekaman ulang. Polling bisa melewatkan klip yang langsung tertimpa sebelum pemeriksaan berikutnya. Kirim tangkapan yang lolos aturan perekaman, pengecualian, dan klasifikasi sensitif ke penyimpanan yang sesuai. [Change count Apple](https://developer.apple.com/documentation/appkit/nspasteboard/changecount) · [Izin pasteboard](https://developer.apple.com/documentation/appkit/nspasteboard/accessbehavior-swift.enum/default)
 - **Penyimpanan.** Gunakan SQLite lewat `rusqlite`, dengan satu worker database dan rollback journal mode `DELETE` sebagai titik awal. Simpan metadata klip, data format asli, thumbnail, koleksi, dan relasi klip–koleksi. Terapkan penambahan dan pemangkasan klip dalam satu transaksi. Urutan item, jenis representasi, dan byte asli menentukan duplikat. Saat pengguna menyalin ulang payload identik dari aplikasi sumber, perbarui waktu pada entri yang sama dan pertahankan sematan serta koleksinya. Jika payload cocok dengan klip yang ditandai sensitif pada sesi aktif, tangkapan mengikuti kebijakan penyimpanan sesi. [Dokumentasi rusqlite](https://docs.rs/rusqlite/latest/rusqlite/) · [SQLite journal mode](https://sqlite.org/pragma.html#pragma_journal_mode)
-- **Responsivitas.** Kerjakan operasi SQLite dan pembuatan thumbnail di luar main thread. Muat metadata serta thumbnail yang sedang terlihat. Mulai dari pencarian substring dengan data terbatas. Ukur sebelum menambah indeks pencarian khusus.
+- **Responsivitas.** Kerjakan operasi SQLite dan pembuatan thumbnail di luar main thread. Muat metadata serta thumbnail yang sedang terlihat. Pencarian mencocokkan setiap kata sebagai substring, dalam urutan apa pun. Ukur sebelum menambah indeks pencarian khusus.
 
 ## Build dan instalasi prototipe
 

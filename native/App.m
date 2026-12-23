@@ -1,6 +1,7 @@
 #import "Native.h"
 #import "AccessibilityGuide.h"
 #import "Toolbar.h"
+#import "Motion.h"
 #import <ApplicationServices/ApplicationServices.h>
 #import <CoreServices/CoreServices.h>
 #import <ServiceManagement/ServiceManagement.h>
@@ -13,6 +14,7 @@ static NSString *const ShortcutFlags = @"OCShortcutFlags";
 static NSString *const ShortcutLabel = @"OCShortcutLabel";
 static NSString *const BottomMode = @"OCBottomMode";
 NSString *const OCLiquidGlassPreference = @"OCLiquidGlass";
+static NSString *const WelcomeShown = @"OCWelcomeShown";
 static NSString *const HistoryRetentionDays = @"OCHistoryRetentionDays";
 static NSString *CurrentShortcutLabel(void) {
     NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
@@ -26,8 +28,6 @@ static NSString *CurrentShortcutLabel(void) {
     }
     return label;
 }
-
-static NSString *HistoryStorageNote(void) { return OCText(@"Riwayat clipboard disimpan di Mac ini.", @"Clipboard history is stored on this Mac."); }
 
 BOOL OCSend(NSDictionary *command) {
     NSData *json = [NSJSONSerialization dataWithJSONObject:command options:0 error:nil];
@@ -103,11 +103,16 @@ static NSString *const ReleasesURL = @"https://github.com/ryan-prayoga/OpenClipb
 @property(nonatomic, strong) id<OCReleaseUpdater> releaseUpdater;
 @property(nonatomic, strong) OCUpdateUserDriver *releaseUserDriver;
 @property(nonatomic) CGFloat settingsTargetHeight;
+@property(nonatomic, strong) OCSpring *settingsFrame;
 @property(nonatomic, strong) NSTabView *settingsPages;
 @property(nonatomic, copy) NSArray<NSButton *> *settingsNavigation;
 @property(nonatomic, strong) OCPicker *picker;
 @property(nonatomic, strong) OCRecorder *recorder;
 @property(nonatomic, strong) OCAccessibilityGuide *accessibilityGuide;
+@property(nonatomic, strong) NSTextField *startShortcut;
+@property(nonatomic, strong) NSTextField *startPaste;
+@property(nonatomic, strong) NSButton *startGuideButton;
+@property(nonatomic, copy) NSDictionary *storageUsage; // last usage event, or nil
 @property(nonatomic, strong) NSTextField *shortcutValue;
 @property(nonatomic, strong) NSTextField *shortcutFeedback;
 @property(nonatomic, strong) NSButton *shortcutCapture;
@@ -152,6 +157,11 @@ static NSTextField *PlaceLabel(NSView *view, NSString *title, NSRect rect, BOOL 
     return field;
 }
 
+static void WrapLabel(NSTextField *field) {
+    field.lineBreakMode = NSLineBreakByWordWrapping;
+    field.maximumNumberOfLines = 0;
+    field.cell.wraps = YES;
+}
 
 @interface OCSettingsNavCell : NSButtonCell
 @end
@@ -282,8 +292,30 @@ static void SettingsSectionLabel(NSView *pane, NSString *title, CGFloat y) {
 }
 
 static const CGFloat SettingsHeight = 403;
-static const CGFloat ShortcutsExtraHeight = 120;
-static const NSInteger ShortcutsSection = 2;
+static const CGFloat SettingsSidebarWidth = 180;
+typedef NS_ENUM(NSInteger, OCSettingsSection) {
+    StartSection,
+    GeneralSection,
+    AppearanceSection,
+    ShortcutsSection,
+    HistorySection,
+    PrivacySection,
+};
+static const CGFloat ShortcutsExtraHeight = 156;
+static const CGFloat HistoryExtraHeight = 116;
+static const CGFloat PrivacyExtraHeight = 44;
+
+static CGFloat SettingsExtraHeight(NSInteger section) {
+    return section == ShortcutsSection ? ShortcutsExtraHeight : section == HistorySection ? HistoryExtraHeight
+        : section == PrivacySection ? PrivacyExtraHeight : 0;
+}
+
+// Standard-height content for a taller page. Extra content goes below it.
+static NSView *SettingsUpperPane(NSView *page, CGFloat extra) {
+    NSView *pane = [[NSView alloc] initWithFrame:NSMakeRect(0,extra,480,350)];
+    [page addSubview:pane];
+    return pane;
+}
 
 static void SettingsTitleAtOffset(NSView *pane, NSString *title, CGFloat offset) {
     NSTextField *heading = OCLabel(title, 27, NSFontWeightSemibold);
@@ -329,7 +361,8 @@ static void SettingsTitle(NSView *pane, NSString *title) {
                                           (uint8_t)[defaults integerForKey:ShortcutFlags]);
     [self updateShortcutLabel];
     NSAppleEventDescriptor *event = NSAppleEventManager.sharedAppleEventManager.currentAppleEvent;
-    if (!self.launchedAtLogin && ![event paramDescriptorForKeyword:keyAELaunchedAsLogInItem]) {
+    // Without its shortcut the app has no way in, so say so even after a login launch.
+    if (self.shortcutID < 0 || (!self.launchedAtLogin && ![event paramDescriptorForKeyword:keyAELaunchedAsLogInItem])) {
         [self openFromLaunch];
     }
 }
@@ -384,7 +417,7 @@ static void SettingsTitle(NSView *pane, NSString *title) {
     NSAlert *alert = [NSAlert new];
     alert.alertStyle = NSAlertStyleWarning;
     alert.messageText = OCText(@"Keluar dari OpenClipboard?", @"Quit OpenClipboard?");
-    alert.informativeText = OCText(@"Perekaman clipboard dan shortcut berhenti sampai aplikasi dibuka lagi dari Finder atau Spotlight.", @"Clipboard recording and the shortcut stop until you reopen the app from Finder or Spotlight.");
+    alert.informativeText = OCText(@"Perekaman clipboard dan pintasan berhenti sampai aplikasi dibuka lagi dari Finder atau Spotlight.", @"Clipboard recording and the shortcut stop until you reopen the app from Finder or Spotlight.");
     NSButton *cancel = [alert addButtonWithTitle:OCText(@"Batal", @"Cancel")];
     cancel.keyEquivalent = @"\e";
     [alert addButtonWithTitle:OCText(@"Keluar", @"Quit")].hasDestructiveAction = YES;
@@ -399,20 +432,25 @@ static void SettingsTitle(NSView *pane, NSString *title) {
 - (void)applicationDidResignActive:(NSNotification *)notification {
     if (self.captureMonitor) {
         [self finishCapture];
-        self.shortcutFeedback.stringValue = ShortcutHelp();
+        [self refreshShortcutFeedback];
     }
 }
 
 - (void)windowWillClose:(NSNotification *)notification {
     if (notification.object == self.settings && self.captureMonitor) {
         [self finishCapture];
-        self.shortcutFeedback.stringValue = ShortcutHelp();
+        [self refreshShortcutFeedback];
     }
 }
 
 - (void)showSettings {
     [self.picker dismissRestoringFocus:NO];
     if (!self.settings) [self buildSettings];
+    else if (!self.settings.isVisible && self.shortcutID < 0)
+        [self showSettingsSection:self.settingsNavigation[ShortcutsSection]];
+    if ([self.settingsPages indexOfTabViewItem:self.settingsPages.selectedTabViewItem] == StartSection)
+        [NSUserDefaults.standardUserDefaults setBool:YES forKey:WelcomeShown];
+    OCSend(@{@"action": @"usage"});
     [self refreshPermissions];
     [self refreshRecording];
     [self refreshLogin];
@@ -438,21 +476,33 @@ static void SettingsTitle(NSView *pane, NSString *title) {
     [self.settings center];
 
     [self buildSettingsContent];
-    [self showSettingsSection:self.settingsNavigation.firstObject];
+    // An inactive shortcut comes first, then the introduction for new users.
+    OCSettingsSection section = self.shortcutID < 0 ? ShortcutsSection
+        : [NSUserDefaults.standardUserDefaults boolForKey:WelcomeShown] ? GeneralSection : StartSection;
+    [self showSettingsSection:self.settingsNavigation[section]];
 }
 
 - (void)buildSettingsContent {
     self.settings.title = OCText(@"Pengaturan OpenClipboard", @"OpenClipboard Settings");
-    NSView *root = [[NSView alloc] initWithFrame:self.settings.contentView.bounds];
-    self.settings.contentView = root;
-    CGFloat height = NSHeight(root.bounds);
+    NSRect frame = self.settings.frame;
+    CGFloat height = NSHeight(self.settings.contentView.bounds);
     CGFloat topOffset = height - SettingsHeight;
-    NSVisualEffectView *rail = [[NSVisualEffectView alloc] initWithFrame:NSMakeRect(0,0,179,height)];
-    rail.autoresizingMask = NSViewHeightSizable;
-    rail.material = NSVisualEffectMaterialSidebar;
-    rail.blendingMode = NSVisualEffectBlendingModeWithinWindow;
-    rail.state = NSVisualEffectStateFollowsWindowActiveState;
-    [root addSubview:rail];
+    NSView *rail = [[NSView alloc] initWithFrame:NSMakeRect(0,0,SettingsSidebarWidth,height)];
+    NSView *root = [[NSView alloc] initWithFrame:NSMakeRect(0,0,712-SettingsSidebarWidth,height)];
+    NSViewController *sidebar = [NSViewController new], *detail = [NSViewController new];
+    sidebar.view = rail;
+    detail.view = root;
+    // A system sidebar, so it matches the installed macOS version.
+    NSSplitViewItem *sidebarItem = [NSSplitViewItem sidebarWithViewController:sidebar];
+    sidebarItem.canCollapse = NO;
+    sidebarItem.minimumThickness = SettingsSidebarWidth;
+    sidebarItem.maximumThickness = SettingsSidebarWidth;
+    NSSplitViewController *split = [NSSplitViewController new];
+    [split addSplitViewItem:sidebarItem];
+    [split addSplitViewItem:[NSSplitViewItem splitViewItemWithViewController:detail]];
+    split.view.frame = NSMakeRect(0,0,712,height);
+    self.settings.contentViewController = split;
+    [self.settings setFrame:frame display:NO];
 
     NSImage *symbol = [NSImage imageWithSystemSymbolName:@"clipboard.fill" accessibilityDescription:nil];
     NSImageView *mark = [NSImageView imageViewWithImage:symbol];
@@ -465,23 +515,24 @@ static void SettingsTitle(NSView *pane, NSString *title) {
     wordmark.autoresizingMask = NSViewMinYMargin;
     [rail addSubview:wordmark];
 
-    self.settingsPages = [[NSTabView alloc] initWithFrame:NSMakeRect(205,22,480,350+topOffset)];
+    self.settingsPages = [[NSTabView alloc] initWithFrame:NSMakeRect(205-SettingsSidebarWidth,22,480,350+topOffset)];
     self.settingsPages.autoresizingMask = NSViewHeightSizable;
     self.settingsPages.tabViewType = NSNoTabsNoBorder;
     [root addSubview:self.settingsPages];
-    NSArray *sections = @[OCText(@"Umum", @"General"), OCText(@"Tampilan", @"Appearance"), OCText(@"Pintasan", @"Shortcuts"), OCText(@"Riwayat", @"History"), OCText(@"Privasi", @"Privacy")];
-    NSArray *icons = @[@"gearshape", @"macwindow", @"keyboard", @"clock.arrow.circlepath", @"lock.shield"];
+    NSArray *sections = @[OCText(@"Mulai", @"Get Started"), OCText(@"Umum", @"General"), OCText(@"Tampilan", @"Appearance"), OCText(@"Pintasan", @"Shortcuts"), OCText(@"Riwayat", @"History"), OCText(@"Privasi", @"Privacy")];
+    NSArray *icons = @[@"sparkles", @"gearshape", @"macwindow", @"keyboard", @"clock.arrow.circlepath", @"lock.shield"];
     NSMutableArray *navigation = [NSMutableArray array];
     for (NSUInteger i=0; i<sections.count; i++) {
         NSTabViewItem *item = [[NSTabViewItem alloc] initWithIdentifier:@(i)];
         item.label = sections[i];
         item.view = [[NSView alloc] initWithFrame:NSMakeRect(0,0,480,350)];
         [self.settingsPages addTabViewItem:item];
-        if (i==0) [self buildGeneral:item.view];
-        if (i==1) [self buildAppearance:item.view];
+        if (i==StartSection) [self buildStart:item.view];
+        if (i==GeneralSection) [self buildGeneral:item.view];
+        if (i==AppearanceSection) [self buildAppearance:item.view];
         if (i==ShortcutsSection) [self buildShortcuts:item.view];
-        if (i==3) [self buildHistory:item.view];
-        if (i==4) [self buildPrivacy:item.view];
+        if (i==HistorySection) [self buildHistory:item.view];
+        if (i==PrivacySection) [self buildPrivacy:item.view];
 
         NSImage *image = [NSImage imageWithSystemSymbolName:icons[i] accessibilityDescription:nil];
         NSButton *button = [OCSettingsNavButton buttonWithTitle:sections[i] image:image target:self
@@ -508,9 +559,15 @@ static void SettingsTitle(NSView *pane, NSString *title) {
     [rail addSubview:quit];
 
     [self updateShortcutLabel];
-    if (self.shortcutID < 0) {
-        self.shortcutFeedback.stringValue = OCText(@"Shortcut belum aktif. Pilih kombinasi lain.", @"The shortcut is inactive. Choose another combination.");
-    }
+    [self refreshShortcutFeedback];
+}
+
+- (void)refreshShortcutFeedback {
+    BOOL inactive = self.shortcutID < 0;
+    self.shortcutFeedback.stringValue = inactive
+        ? OCText(@"Pintasan belum aktif. Pilih kombinasi lain.", @"The shortcut is inactive. Choose another combination.")
+        : ShortcutHelp();
+    self.shortcutFeedback.textColor = inactive ? NSColor.systemRedColor : NSColor.secondaryLabelColor;
 }
 
 - (void)showSettingsSection:(NSButton *)sender {
@@ -520,26 +577,34 @@ static void SettingsTitle(NSView *pane, NSString *title) {
         && !NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion;
     if (self.captureMonitor && changing) {
         [self finishCapture];
-        self.shortcutFeedback.stringValue = self.shortcutID < 0
-            ? OCText(@"Pintasan belum aktif. Pilih kombinasi lain.", @"The shortcut is inactive. Choose another combination.")
-            : ShortcutHelp();
+        [self refreshShortcutFeedback];
     }
+    if (sender.tag == HistorySection) OCSend(@{@"action": @"usage"});
     [self.settingsPages selectTabViewItem:item];
-    CGFloat height = SettingsHeight + (sender.tag == ShortcutsSection ? ShortcutsExtraHeight : 0);
+    CGFloat height = SettingsHeight + SettingsExtraHeight(sender.tag);
     NSRect frame = self.settings.frame;
     if (self.settingsTargetHeight != height) {
         self.settingsTargetHeight = height;
+        if (self.settingsFrame.running) frame = self.settingsFrame.target;
         frame.origin.y = NSMaxY(frame) - height;
         frame.size.height = height;
         if (self.settings.screen) {
             NSRect visible = self.settings.screen.visibleFrame;
             frame.origin.y = MAX(NSMinY(visible), MIN(frame.origin.y, NSMaxY(visible) - height));
         }
-        [NSAnimationContext runAnimationGroup:^(NSAnimationContext *context) {
-            context.duration = animate ? 0.19 : 0;
-            context.timingFunction = [CAMediaTimingFunction functionWithControlPoints:0.77 :0 :0.175 :1];
-            [self.settings.animator setFrame:frame display:YES];
-        } completionHandler:nil];
+        if (!self.settingsFrame) {
+            __weak NSWindow *window = self.settings;
+            self.settingsFrame = [[OCSpring alloc] initWithResponse:0.32 precision:0.3 update:^(NSRect value) {
+                [window setFrame:value display:YES];
+            }];
+        }
+        if (!self.settingsFrame.running) self.settingsFrame.value = self.settings.frame;
+        if (animate) {
+            [self.settingsFrame animateTo:frame completion:nil];
+        } else {
+            self.settingsFrame.value = frame;
+            [self.settings setFrame:frame display:YES];
+        }
     }
     if (animate) {
         item.view.wantsLayer = YES;
@@ -560,6 +625,43 @@ static void SettingsTitle(NSView *pane, NSString *title) {
     }
 }
 
+- (void)buildStart:(NSView *)view {
+    SettingsTitle(view, OCText(@"Mulai", @"Get Started"));
+    SettingsSectionLabel(view, OCText(@"Cara pakai", @"How it works"), 279);
+    SettingsGroup(view,79,192);
+    SettingsDivider(view,207);
+    SettingsDivider(view,143);
+    NSArray<NSArray<NSString *> *> *steps = @[
+        @[OCText(@"Salin seperti biasa", @"Copy as usual"),
+          OCText(@"Teks, tautan, warna, dan gambar masuk ke riwayat.", @"Text, links, colors, and images go to history.")],
+        @[@"", OCText(@"Riwayat terbuka di atas aplikasi yang sedang dipakai.", @"History opens over the app you’re using.")],
+        @[OCText(@"Pilih klip, lalu tekan Enter", @"Choose a clip, then press Enter"), @""],
+    ];
+    for (NSUInteger index = 0; index < steps.count; index++) {
+        CGFloat y = 207 - (CGFloat)index*64;
+        NSImage *image = [NSImage imageWithSystemSymbolName:[NSString stringWithFormat:@"%lu.circle.fill",(unsigned long)index+1]
+                                  accessibilityDescription:nil];
+        NSImageView *number = [NSImageView imageViewWithImage:image];
+        number.symbolConfiguration = [NSImageSymbolConfiguration configurationWithPointSize:19 weight:NSFontWeightMedium];
+        number.contentTintColor = NSColor.controlAccentColor;
+        number.frame = NSMakeRect(14,y+20,24,24);
+        [view addSubview:number];
+        NSTextField *title = PlaceLabel(view, steps[index][0], NSMakeRect(50,y+33,415,20), NO);
+        title.font = [NSFont systemFontOfSize:13 weight:NSFontWeightSemibold];
+        NSTextField *detail = PlaceLabel(view, steps[index][1], NSMakeRect(50,y+12,415,19), YES);
+        if (index == 1) self.startShortcut = title;
+        if (index == 2) self.startPaste = detail;
+    }
+    self.startGuideButton = PlaceButton(view, OCText(@"Aktifkan Aksesibilitas…", @"Enable Accessibility…"), self,
+        @selector(requestCaret:), NSMakeRect(277,95,192,32));
+
+    NSTextField *note = PlaceLabel(view, OCText(
+        @"OpenClipboard berjalan tanpa ikon di Dock atau menu bar. Untuk kembali ke sini, buka lagi dari Finder atau Spotlight.",
+        @"OpenClipboard runs without a Dock or menu bar icon. To return here, open it again from Finder or Spotlight."),
+        NSMakeRect(1,30,478,36), YES);
+    WrapLabel(note);
+}
+
 - (void)buildGeneral:(NSView *)view {
     SettingsTitle(view, OCText(@"Umum", @"General"));
     SettingsSectionLabel(view, OCText(@"Preferensi aplikasi", @"App preferences"), 279);
@@ -567,7 +669,7 @@ static void SettingsTitle(NSView *pane, NSString *title) {
     SettingsDivider(view,224);
     NSString *language = OCText(@"Bahasa", @"Language");
     PlaceLabel(view, language, NSMakeRect(15,236,240,22), NO);
-    NSPopUpButton *languagePicker = OCGlassPopup(NSMakeRect(295,231,170,34), view);
+    NSPopUpButton *languagePicker = OCSettingsPopup(NSMakeRect(295,231,170,34), view);
     [languagePicker addItemsWithTitles:@[@"Bahasa Indonesia", @"English"]];
     [languagePicker selectItemAtIndex:OCUsesEnglish() ? 1 : 0];
     [languagePicker setAccessibilityLabel:language];
@@ -694,12 +796,12 @@ static void SettingsTitle(NSView *pane, NSString *title) {
     SettingsGroup(view,203+offset,68);
     PlaceLabel(view, OCText(@"Buka riwayat", @"Open history"), NSMakeRect(15,233+offset,125,21), NO);
     self.shortcutValue = PlaceLabel(view, @"", NSMakeRect(145,232+offset,86,23), NO);
-    self.shortcutValue.font = [NSFont monospacedSystemFontOfSize:15 weight:NSFontWeightSemibold];
+    self.shortcutValue.font = [NSFont systemFontOfSize:15 weight:NSFontWeightSemibold];
     self.shortcutCapture = PlaceButton(view, OCText(@"Ubah…", @"Change…"), self, @selector(captureShortcut:), NSMakeRect(233,227+offset,96,32));
     PlaceButton(view, OCText(@"Pulihkan bawaan", @"Restore Default"), self, @selector(resetShortcut:), NSMakeRect(335,227+offset,130,32));
     self.shortcutFeedback = PlaceLabel(view, ShortcutHelp(), NSMakeRect(15,208+offset,450,18), YES);
 
-    SettingsSectionLabel(view, OCText(@"Di panel clipboard", @"In the clipboard panel"), 287);
+    SettingsSectionLabel(view, OCText(@"Di panel clipboard", @"In the clipboard panel"), 323);
     NSArray<NSArray<NSString *> *> *rows = @[
         @[OCText(@"Mulai mencari", @"Start searching"), OCText(@"Ketik huruf", @"Type a letter")],
         @[OCText(@"Pilih klip", @"Select clip"), @"↑ / ↓"],
@@ -707,7 +809,9 @@ static void SettingsTitle(NSView *pane, NSString *title) {
         @[OCText(@"Perluas pilihan", @"Extend selection"), OCText(@"⇧ + panah", @"⇧ + arrow")],
         @[OCText(@"Tempel klip", @"Paste clip"), @"↩ / Enter"],
         @[OCText(@"Pratinjau klip", @"Toggle preview"), OCText(@"Spasi", @"Space")],
-        @[OCText(@"Menu tindakan klip", @"Clip actions menu"), @"⇧ F10"],
+        @[OCText(@"Salin klip", @"Copy clip"), @"⌘ C"],
+        @[OCText(@"Sematkan klip", @"Pin clips"), @"⌘ P"],
+        @[OCText(@"Menu tindakan klip", @"Clip actions menu"), @"⌘ K"],
         @[OCText(@"Hapus klip", @"Delete clips"), @"Delete"],
         @[OCText(@"Urungkan hapus", @"Undo deletion"), @"⌘ Z"],
         @[OCText(@"Pilih tab bernomor", @"Go to numbered tab"), @"⌘ 1–9"],
@@ -802,7 +906,25 @@ static void SettingsTitle(NSView *pane, NSString *title) {
     [self showSettings];
 }
 
-- (void)buildHistory:(NSView *)view {
+- (NSString *)storageNote {
+    if (!self.storageUsage) return OCText(@"Riwayat clipboard disimpan di Mac ini.", @"Clipboard history is stored on this Mac.");
+    double mebibyte = 1024 * 1024;
+    return [NSString localizedStringWithFormat:OCText(@"Terpakai %.1f dari %.0f MiB di Mac ini.", @"%.1f of %.0f MiB used on this Mac."),
+        [self.storageUsage[@"bytes"] doubleValue] / mebibyte, [self.storageUsage[@"limit"] doubleValue] / mebibyte];
+}
+
+- (void)buildHistory:(NSView *)page {
+    SettingsSectionLabel(page, OCText(@"Yang direkam", @"What is recorded"), HistoryExtraHeight-16);
+    SettingsGroup(page,8,HistoryExtraHeight-32);
+    NSArray<NSString *> *notes = @[
+        OCText(@"Teks, tautan, warna, dan gambar sampai 25 MiB per klip.", @"Text, links, colors, and images up to 25 MiB per clip."),
+        OCText(@"File dari Finder dan format teks seperti huruf tebal tidak disimpan.", @"Files from Finder and text formatting such as bold are not saved."),
+        OCText(@"Saat penyimpanan penuh, klip biasa yang paling lama dihapus.", @"When storage is full, the oldest regular clips are removed."),
+    ];
+    for (NSUInteger index = 0; index < notes.count; index++)
+        PlaceLabel(page, notes[index], NSMakeRect(15,64-(CGFloat)index*24,450,19), YES);
+
+    NSView *view = SettingsUpperPane(page, HistoryExtraHeight);
     SettingsTitle(view, OCText(@"Riwayat", @"History"));
     SettingsSectionLabel(view, OCText(@"Penyimpanan", @"Storage"), 279);
     SettingsGroup(view,132,139);
@@ -811,7 +933,7 @@ static void SettingsTitle(NSView *pane, NSString *title) {
     self.historyStatus = PlaceLabel(view, @"", NSMakeRect(15,239,340,21), NO);
     self.historyStatus.font = [NSFont systemFontOfSize:14 weight:NSFontWeightSemibold];
     self.retryButton = PlaceButton(view, OCText(@"Coba lagi", @"Retry"), self, @selector(retryClipboard:), NSMakeRect(362,220,103,31));
-    self.historyFeedback = PlaceLabel(view, HistoryStorageNote(), NSMakeRect(15,214,345,22), YES);
+    self.historyFeedback = PlaceLabel(view, [self storageNote], NSMakeRect(15,214,345,22), YES);
 
     PlaceLabel(view, OCText(@"Durasi simpan klip biasa", @"Keep regular clips for"), NSMakeRect(15,176,235,21), NO);
     [self buildHistoryRetention:view];
@@ -827,7 +949,13 @@ static void SettingsTitle(NSView *pane, NSString *title) {
     clear.contentTintColor = NSColor.systemRedColor;
 }
 
-- (void)buildPrivacy:(NSView *)view {
+- (void)buildPrivacy:(NSView *)page {
+    NSTextField *skipped = PlaceLabel(page, OCText(
+        @"Selama ada aplikasi di daftar ini, salinan tepat setelah pindah aplikasi atau yang sumbernya tidak jelas juga dilewati.",
+        @"While this list has any apps, copies made right after switching apps or from an unclear source are skipped too."),
+        NSMakeRect(1,6,478,36), YES);
+    WrapLabel(skipped);
+    NSView *view = SettingsUpperPane(page, PrivacyExtraHeight);
     SettingsTitle(view, OCText(@"Privasi", @"Privacy"));
     SettingsSectionLabel(view, OCText(@"Izin sistem", @"System permissions"), 279);
     SettingsGroup(view,169,102);
@@ -838,7 +966,7 @@ static void SettingsTitle(NSView *pane, NSString *title) {
     self.clipboardPermission = PlaceLabel(view, @"", NSMakeRect(15,236,225,20), NO);
     self.caretPermission = PlaceLabel(view, @"", NSMakeRect(15,184,240,20), NO);
     self.privacySettingsButton = PlaceButton(view, OCText(@"Buka Privasi & Keamanan", @"Open Privacy & Security"), self, @selector(openPrivacy:), NSMakeRect(245,230,220,31));
-    self.guideButton = PlaceButton(view, OCText(@"Aktifkan Accessibility…", @"Enable Accessibility…"), self,
+    self.guideButton = PlaceButton(view, OCText(@"Aktifkan Aksesibilitas…", @"Enable Accessibility…"), self,
         @selector(requestCaret:), NSMakeRect(247,178,218,32));
     self.guideButton.toolTip = OCText(@"Buka panduan untuk posisi dekat kursor teks dan tempel langsung.", @"Open the guide to show the picker near the text cursor and paste directly.");
 
@@ -887,14 +1015,19 @@ static void SettingsTitle(NSView *pane, NSString *title) {
 
 - (void)refreshPermissions {
     BOOL ready = OCAccessibilityReady();
-    self.caretPermission.stringValue = ready ? OCText(@"Accessibility  ·  Diizinkan", @"Accessibility  ·  Allowed") : OCText(@"Accessibility  ·  Perlu izin", @"Accessibility  ·  Permission required");
+    self.caretPermission.stringValue = ready ? OCText(@"Aksesibilitas  ·  Diizinkan", @"Accessibility  ·  Allowed") : OCText(@"Aksesibilitas  ·  Perlu izin", @"Accessibility  ·  Permission required");
     self.guideButton.hidden = ready;
+    self.startGuideButton.hidden = ready;
+    self.startPaste.stringValue = ready ? OCText(@"Klip langsung ditempel ke aplikasi asal.", @"The clip is pasted into the app you came from.")
+        : OCText(@"Perlu izin untuk tempel otomatis.", @"Needs permission to paste for you.");
     [self refreshRecording];
 }
 
 - (void)updateShortcutLabel {
     NSString *label = CurrentShortcutLabel();
     self.shortcutValue.stringValue = label;
+    self.startShortcut.stringValue = self.shortcutID < 0 ? OCText(@"Atur tombol pembuka di tab Pintasan", @"Set the opening keys in the Shortcuts tab")
+        : [NSString stringWithFormat:OCText(@"Tekan %@", @"Press %@"),label];
     self.picker.shortcutLabel = self.shortcutID >= 0 ? label : nil;
 }
 
@@ -907,6 +1040,7 @@ static void SettingsTitle(NSView *pane, NSString *title) {
 - (void)captureShortcut:(NSButton *)sender {
     if (self.captureMonitor) [self finishCapture];
     sender.title = OCText(@"Tekan tombol…", @"Press a key…");
+    self.shortcutFeedback.textColor = NSColor.secondaryLabelColor;
     self.shortcutFeedback.stringValue = OCText(@"Gunakan ⌘, ⌃, atau ⌥. Esc membatalkan.", @"Use ⌘, ⌃, or ⌥. Press Esc to cancel.");
     __weak OCApplication *weakSelf = self;
     self.captureMonitor = [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskKeyDown handler:^NSEvent *(NSEvent *event) {
@@ -914,7 +1048,7 @@ static void SettingsTitle(NSView *pane, NSString *title) {
         if (!application || event.window != application.settings) return event;
         [application finishCapture];
         if (event.keyCode == 53) {
-            application.shortcutFeedback.stringValue = @"";
+            [application refreshShortcutFeedback];
             return nil;
         }
         NSEventModifierFlags incoming = event.modifierFlags;
@@ -942,8 +1076,9 @@ static void SettingsTitle(NSView *pane, NSString *title) {
 - (void)applyShortcut:(uint16_t)key flags:(uint8_t)flags label:(NSString *)label {
     int64_t identifier = oc_register_shortcut(key, flags);
     if (identifier < 0) {
+        self.shortcutFeedback.textColor = NSColor.systemRedColor;
         self.shortcutFeedback.stringValue = identifier == -2
-            ? OCText(@"Kombinasi ini tidak didukung.", @"This key combination is unsupported.") : OCText(@"Shortcut tidak tersedia. Pilih kombinasi lain.", @"The shortcut is unavailable. Choose another combination.");
+            ? OCText(@"Kombinasi ini tidak didukung.", @"This key combination is unsupported.") : OCText(@"Pintasan tidak tersedia. Pilih kombinasi lain.", @"The shortcut is unavailable. Choose another combination.");
         return;
     }
     self.shortcutID = identifier;
@@ -951,7 +1086,8 @@ static void SettingsTitle(NSView *pane, NSString *title) {
     [defaults setInteger:key forKey:ShortcutKey];
     [defaults setInteger:flags forKey:ShortcutFlags];
     [defaults setObject:label forKey:ShortcutLabel];
-    self.shortcutFeedback.stringValue = OCText(@"Shortcut aktif.", @"Shortcut is active.");
+    self.shortcutFeedback.textColor = NSColor.secondaryLabelColor;
+    self.shortcutFeedback.stringValue = OCText(@"Pintasan aktif.", @"Shortcut is active.");
     [self updateShortcutLabel];
 }
 
@@ -976,7 +1112,7 @@ static void SettingsTitle(NSView *pane, NSString *title) {
     [self.historyRetentionContainer removeFromSuperview];
     self.historyRetentionContainer = [[NSView alloc] initWithFrame:NSMakeRect(295,165,170,34)];
     [view addSubview:self.historyRetentionContainer];
-    self.historyRetention = OCGlassPopup(self.historyRetentionContainer.bounds, self.historyRetentionContainer);
+    self.historyRetention = OCSettingsPopup(self.historyRetentionContainer.bounds, self.historyRetentionContainer);
     for (NSArray *choice in @[@[OCText(@"Tanpa batas", @"Forever"),@0],@[OCText(@"1 hari", @"1 day"),@1],@[OCText(@"7 hari", @"7 days"),@7],
             @[OCText(@"30 hari", @"30 days"),@30],@[OCText(@"90 hari", @"90 days"),@90],@[OCText(@"1 tahun", @"1 year"),@365]]) {
         [self.historyRetention addItemWithTitle:choice[0]];
@@ -1092,7 +1228,7 @@ static void SettingsTitle(NSView *pane, NSString *title) {
     NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
     if (OCSend(@{@"action": @"retention", @"days": @(days)})) {
         [defaults setInteger:days forKey:HistoryRetentionDays];
-        self.historyFeedback.stringValue = HistoryStorageNote();
+        self.historyFeedback.stringValue = [self storageNote];
     } else {
         [sender selectItemWithTag:[defaults integerForKey:HistoryRetentionDays]];
         self.historyFeedback.stringValue = OCText(@"Durasi simpan belum diperbarui. Coba lagi.", @"Could not change retention. Try again.");
@@ -1111,6 +1247,13 @@ static void SettingsTitle(NSView *pane, NSString *title) {
 
 - (void)receiveEvent:(NSDictionary *)event {
     NSString *kind = event[@"kind"];
+    if ([kind isEqualToString:@"usage"]) {
+        self.storageUsage = event;
+        self.historyFeedback.stringValue = [self storageNote];
+        return;
+    }
+    if (([kind isEqualToString:@"changed"] || [kind isEqualToString:@"deleted"]) && self.settings.visible)
+        OCSend(@{@"action": @"usage"});
     if ([kind isEqualToString:@"changed"] || [kind isEqualToString:@"created"]) {
         [self.recorder storageFull:NO];
     } else if ([kind isEqualToString:@"error"]) {

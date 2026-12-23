@@ -70,7 +70,7 @@ static NSImage *GuideSymbol(NSString *name, CGFloat size) {
     self.panel = [[OCAccessibilityPanel alloc] initWithContentRect:bounds
         styleMask:NSWindowStyleMaskBorderless | NSWindowStyleMaskNonactivatingPanel
         backing:NSBackingStoreBuffered defer:NO];
-    self.panel.title = OCText(@"Panduan Accessibility", @"Accessibility Guide");
+    self.panel.title = OCText(@"Panduan Aksesibilitas", @"Accessibility Guide");
     self.panel.delegate = self;
     self.panel.releasedWhenClosed = NO;
     self.panel.hidesOnDeactivate = NO;
@@ -98,7 +98,7 @@ static NSImage *GuideSymbol(NSString *name, CGFloat size) {
     self.prompt = [[NSView alloc] initWithFrame:bounds];
     [glass addSubview:self.prompt];
 
-    NSTextField *title = OCLabel(OCText(@"Aktifkan Accessibility", @"Enable Accessibility"), 20, NSFontWeightSemibold);
+    NSTextField *title = OCLabel(OCText(@"Aktifkan Aksesibilitas", @"Enable Accessibility"), 20, NSFontWeightSemibold);
     title.frame = NSMakeRect(18, 151, 290, 28);
     [self.prompt addSubview:title];
 
@@ -162,7 +162,7 @@ static NSImage *GuideSymbol(NSString *name, CGFloat size) {
     [check setAccessibilityElement:NO];
     [self.success addSubview:check];
 
-    NSTextField *approved = OCLabel(OCText(@"Accessibility aktif", @"Accessibility enabled"), 21, NSFontWeightSemibold);
+    NSTextField *approved = OCLabel(OCText(@"Aksesibilitas aktif", @"Accessibility enabled"), 21, NSFontWeightSemibold);
     approved.frame = NSMakeRect(18, 65, 326, 28);
     approved.alignment = NSTextAlignmentCenter;
     [self.success addSubview:approved];
@@ -247,7 +247,7 @@ static NSImage *GuideSymbol(NSString *name, CGFloat size) {
     }
 
     NSAccessibilityPostNotificationWithUserInfo(self.success, NSAccessibilityAnnouncementRequestedNotification, @{
-        NSAccessibilityAnnouncementKey: OCText(@"Accessibility aktif", @"Accessibility enabled"),
+        NSAccessibilityAnnouncementKey: OCText(@"Aksesibilitas aktif", @"Accessibility enabled"),
         NSAccessibilityPriorityKey: @(NSAccessibilityPriorityMedium)
     });
     if (self.permissionChanged) self.permissionChanged();

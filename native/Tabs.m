@@ -2,8 +2,10 @@
 #import "Tabs.h"
 #import "Bridge.h"
 #import "Toolbar.h"
+#import "Results.h"
+#import "Motion.h"
 
-static const CGFloat PillHeight = 32;
+static const CGFloat PillHeight = 30;
 static const CGFloat RailRowHeight = 38;
 static const CGFloat ItemGap = 4;
 static const CGFloat PillPadding = 12;
@@ -11,14 +13,13 @@ static const CGFloat MaxPillWidth = 160;
 static const CGFloat AddWidth = 36;
 static const CGFloat EditWidth = 150;
 
-// Soft glass pill in the same neutral palette as OCToolbarCapsule (search field, ⋯ button), a bit
-// brighter so it reads as selected. The inline name field adds only a faint accent outline.
-static void DrawGlass(NSRect rect, BOOL editing) {
+// Neutral fill that marks the selected tab on the glass. The inline name field adds only a faint accent outline.
+static void DrawPill(NSRect rect, CGFloat radius, BOOL editing) {
     BOOL dark = [[NSAppearance.currentDrawingAppearance
         bestMatchFromAppearancesWithNames:@[NSAppearanceNameAqua, NSAppearanceNameDarkAqua]]
         isEqualToString:NSAppearanceNameDarkAqua];
     BOOL contrast = NSWorkspace.sharedWorkspace.accessibilityDisplayShouldIncreaseContrast;
-    NSBezierPath *shape = [NSBezierPath bezierPathWithRoundedRect:NSInsetRect(rect,0.5,0.5) xRadius:11 yRadius:11];
+    NSBezierPath *shape = [NSBezierPath bezierPathWithRoundedRect:NSInsetRect(rect,0.5,0.5) xRadius:radius yRadius:radius];
     CGFloat fillAlpha = dark ? (editing ? 0.20 : 0.15) : (editing ? 0.75 : 0.55);
     [[NSColor.whiteColor colorWithAlphaComponent:fillAlpha] setFill];
     [shape fill];
@@ -69,8 +70,11 @@ NSColor *OCTabColor(NSString *key, int64_t collectionID) {
 
 @interface OCTabs () <NSTextFieldDelegate>
 @property(nonatomic) CGFloat offset;
+@property(nonatomic, strong) OCSpring *offsetSpring;
+@property(nonatomic, strong) OCSpring *selection; // selected pill, in content coordinates
 @property(nonatomic, strong) NSTrackingArea *pointerTracking;
 @property(nonatomic) BOOL pointerInside;
+@property(nonatomic) NSInteger dropIndex; // tab under a clip drag, or -1
 @property(nonatomic, strong) NSTextField *editor;
 @property(nonatomic) int64_t editingID;
 @property(nonatomic, copy) NSString *editingInitial;
@@ -83,7 +87,16 @@ NSColor *OCTabColor(NSString *key, int64_t collectionID) {
     if (self) {
         _orientation = orientation;
         _collections = @[];
+        _dropIndex = -1;
+        __weak OCTabs *weakSelf = self;
+        _selection = [[OCSpring alloc] initWithResponse:0.3 precision:0.3 update:^(__unused NSRect value) {
+            weakSelf.needsDisplay = YES;
+        }];
+        _offsetSpring = [[OCSpring alloc] initWithResponse:0.35 precision:0.3 update:^(NSRect value) {
+            [weakSelf applyOffset:value.origin.x];
+        }];
         self.focusRingType = NSFocusRingTypeDefault;
+        [self registerForDraggedTypes:@[OCClipDragType]];
     }
     return self;
 }
@@ -135,12 +148,29 @@ NSColor *OCTabColor(NSString *key, int64_t collectionID) {
     if (self.editor && self.editingIndex < 0) [self endEditingCommit:NO];
     [self clampOffset];
     [self layoutEditor];
+    [self moveSelection];
     self.needsDisplay = YES;
+    if (self.onLengthChange) self.onLengthChange();
     NSAccessibilityPostNotification(self, NSAccessibilityLayoutChangedNotification);
+}
+
+- (void)applyOffset:(CGFloat)offset {
+    self.offset = offset;
+    [self clampOffset];
+    [self layoutEditor];
+    self.needsDisplay = YES;
+}
+
+// The pill slides to the selected tab; before the panel is on screen it just appears there.
+- (void)moveSelection {
+    NSRect target = [self contentPillAtIndex:self.selectedIndex];
+    if (self.window.isVisible && !NSIsEmptyRect(self.selection.value)) [self.selection animateTo:target completion:nil];
+    else self.selection.value = target;
 }
 
 - (void)setSelectedID:(int64_t)selectedID {
     _selectedID = selectedID;
+    [self moveSelection];
     self.needsDisplay = YES;
     [self noteFocusRingMaskChanged];
 }
@@ -166,6 +196,13 @@ NSColor *OCTabColor(NSString *key, int64_t collectionID) {
     return NSMakeRect(x, (NSHeight(self.bounds)-PillHeight)/2, width, PillHeight);
 }
 
+- (CGFloat)pillRadius { return self.orientation == OCTabsVertical ? 11 : PillHeight/2; }
+
+- (NSRect)contentPillAtIndex:(NSInteger)index {
+    NSRect frame = [self contentFrameAtIndex:index];
+    return self.orientation == OCTabsVertical ? NSInsetRect(frame, 4, 2) : frame;
+}
+
 - (NSRect)frameAtIndex:(NSInteger)index {
     NSRect frame = [self contentFrameAtIndex:index];
     if (self.orientation == OCTabsVertical) frame.origin.y -= self.offset;
@@ -188,6 +225,7 @@ NSColor *OCTabColor(NSString *key, int64_t collectionID) {
 
 - (void)setFrameSize:(NSSize)size {
     [super setFrameSize:size];
+    if (!self.selection.running) self.selection.value = [self contentPillAtIndex:self.selectedIndex];
     [self clampOffset];
     [self layoutEditor];
     self.needsDisplay = YES;
@@ -200,11 +238,18 @@ NSColor *OCTabColor(NSString *key, int64_t collectionID) {
     BOOL vertical = self.orientation == OCTabsVertical;
     CGFloat start = vertical ? NSMinY(frame) : NSMinX(frame), end = vertical ? NSMaxY(frame) : NSMaxX(frame);
     CGFloat viewport = [self viewportLength];
-    if (start < self.offset) self.offset = start;
-    else if (end > self.offset + viewport) self.offset = end - viewport;
-    [self clampOffset];
-    [self layoutEditor];
-    self.needsDisplay = YES;
+    if (!self.offsetSpring.running) self.offsetSpring.value = OCScalar(self.offset);
+    CGFloat offset = self.offsetSpring.target.origin.x;
+    if (start < offset) offset = start;
+    else if (end > offset + viewport) offset = end - viewport;
+    offset = MAX(0, MIN(offset, [self contentLength] - viewport));
+    // An open name field moves with the strip, so place it at once.
+    if (self.window.isVisible && !self.editor) {
+        [self.offsetSpring animateTo:OCScalar(offset) completion:nil];
+    } else {
+        self.offsetSpring.value = OCScalar(offset);
+        [self applyOffset:offset];
+    }
 }
 
 - (NSInteger)itemAtPoint:(NSPoint)point {
@@ -222,9 +267,10 @@ NSColor *OCTabColor(NSString *key, int64_t collectionID) {
 }
 
 - (void)drawFocusRingMask {
-    [[NSBezierPath bezierPathWithRoundedRect:[self selectionRect] xRadius:11 yRadius:11] fill];
+    NSRectClip(self.bounds);
+    [[NSBezierPath bezierPathWithRoundedRect:[self selectionRect] xRadius:self.pillRadius yRadius:self.pillRadius] fill];
 }
-- (NSRect)focusRingMaskBounds { return [self selectionRect]; }
+- (NSRect)focusRingMaskBounds { return NSIntersectionRect([self selectionRect], self.bounds); }
 
 - (void)updateTrackingAreas {
     [super updateTrackingAreas];
@@ -237,9 +283,18 @@ NSColor *OCTabColor(NSString *key, int64_t collectionID) {
 
 - (void)mouseEntered:(NSEvent *)event { self.pointerInside = YES; self.needsDisplay = YES; }
 - (void)mouseExited:(NSEvent *)event { self.pointerInside = NO; self.needsDisplay = YES; }
-- (void)mouseMoved:(NSEvent *)event { self.pointerInside = YES; self.needsDisplay = YES; }
+- (void)mouseMoved:(NSEvent *)event {
+    self.pointerInside = YES;
+    self.needsDisplay = YES;
+    NSInteger index = [self itemAtPoint:[self convertPoint:event.locationInWindow fromView:nil]];
+    NSString *tip = index == self.plusIndex ? OCText(@"Tambah koleksi", @"Add collection")
+        : index > 0 && index < self.tabCount ? [self titleAtIndex:index] : nil;
+    if (tip != self.toolTip && ![tip isEqualToString:self.toolTip]) self.toolTip = tip;
+}
 
 - (void)drawRect:(NSRect)dirtyRect {
+    // Views do not clip by default, and scrolled tabs would cover the footer and toolbar buttons.
+    NSRectClip(self.bounds);
     BOOL vertical = self.orientation == OCTabsVertical;
     BOOL contrast = NSWorkspace.sharedWorkspace.accessibilityDisplayShouldIncreaseContrast;
     NSInteger selected = self.selectedIndex;
@@ -249,18 +304,32 @@ NSColor *OCTabColor(NSString *key, int64_t collectionID) {
     style.lineBreakMode = NSLineBreakByTruncatingTail;
 
     NSInteger editing = self.editingIndex;
+    CGFloat radius = self.pillRadius;
+    // While naming a collection only the name field looks active.
+    if (editing < 0) {
+        NSRect pill = self.selection.value;
+        if (vertical) pill.origin.y -= self.offset;
+        else pill.origin.x -= self.offset;
+        DrawPill(pill, radius, NO);
+    }
     for (NSInteger i = 0; i < self.tabCount; i++) {
         NSRect frame = [self frameAtIndex:i];
         if (!NSIntersectsRect(frame, dirtyRect) || i == editing) continue;
-        // While naming a collection only the name field looks active.
         BOOL active = i == selected && editing < 0;
         NSRect pill = vertical ? NSInsetRect(frame, 4, 2) : frame;
-        if (active) DrawGlass(pill, NO);
-        else if (i == hovered) {
+        if (!active && i == hovered) {
             [[NSColor.labelColor colorWithAlphaComponent:contrast ? 0.16 : 0.08] setFill];
-            [[NSBezierPath bezierPathWithRoundedRect:pill xRadius:11 yRadius:11] fill];
+            [[NSBezierPath bezierPathWithRoundedRect:pill xRadius:radius yRadius:radius] fill];
         }
-        NSColor *textColor = active || contrast ? NSColor.labelColor : NSColor.secondaryLabelColor;
+        if (i == self.dropIndex) {
+            NSBezierPath *target = [NSBezierPath bezierPathWithRoundedRect:NSInsetRect(pill,1,1) xRadius:radius-1 yRadius:radius-1];
+            [[NSColor.controlAccentColor colorWithAlphaComponent:0.22] setFill];
+            [target fill];
+            [NSColor.controlAccentColor setStroke];
+            target.lineWidth = 2;
+            [target stroke];
+        }
+        NSColor *textColor = active || i == self.dropIndex ? NSColor.labelColor : OCPanelSecondaryColor();
         CGFloat left = NSMinX(pill) + (vertical ? 10 : PillPadding);
         if (i == 0) {
             NSImage *symbol = TintedSymbol(@"clock", 12, textColor);
@@ -285,7 +354,7 @@ NSColor *OCTabColor(NSString *key, int64_t collectionID) {
     if (editing >= 0) {
         NSRect frame = [self frameAtIndex:editing];
         NSRect pill = vertical ? NSInsetRect(frame, 4, 2) : frame;
-        DrawGlass(pill, YES);
+        DrawPill(pill, radius, YES);
     }
 
     NSRect add = [self frameAtIndex:self.plusIndex];
@@ -294,9 +363,9 @@ NSColor *OCTabColor(NSString *key, int64_t collectionID) {
         if (addHovered) {
             NSRect pill = vertical ? NSInsetRect(add, 4, 2) : add;
             [[NSColor.labelColor colorWithAlphaComponent:contrast ? 0.16 : 0.08] setFill];
-            [[NSBezierPath bezierPathWithRoundedRect:pill xRadius:11 yRadius:11] fill];
+            [[NSBezierPath bezierPathWithRoundedRect:pill xRadius:radius yRadius:radius] fill];
         }
-        NSImage *symbol = TintedSymbol(@"plus", 13, addHovered ? NSColor.labelColor : NSColor.secondaryLabelColor);
+        NSImage *symbol = TintedSymbol(@"plus", 13, addHovered ? NSColor.labelColor : OCPanelSecondaryColor());
         NSSize size = symbol.size;
         NSRect target = vertical
             ? NSMakeRect(NSMinX(add)+14, NSMidY(add)-size.height/2, size.width, size.height)
@@ -326,10 +395,34 @@ NSColor *OCTabColor(NSString *key, int64_t collectionID) {
     return self.onContext([self collectionIDAtIndex:index]);
 }
 
+#pragma mark Dropping clips
+
+- (NSDragOperation)updateDrop:(id<NSDraggingInfo>)sender {
+    NSInteger index = [self itemAtPoint:[self convertPoint:sender.draggingLocation fromView:nil]];
+    BOOL accepts = self.onDropClips && !self.editor && [sender.draggingSource isKindOfClass:OCResults.class]
+        && index > 0 && index < self.tabCount;
+    self.dropIndex = accepts ? index : -1;
+    self.needsDisplay = YES;
+    return accepts ? NSDragOperationLink : NSDragOperationNone;
+}
+
+- (NSDragOperation)draggingEntered:(id<NSDraggingInfo>)sender { return [self updateDrop:sender]; }
+- (NSDragOperation)draggingUpdated:(id<NSDraggingInfo>)sender { return [self updateDrop:sender]; }
+- (void)draggingExited:(id<NSDraggingInfo>)sender { self.dropIndex = -1; self.needsDisplay = YES; }
+
+- (BOOL)performDragOperation:(id<NSDraggingInfo>)sender {
+    if ([self updateDrop:sender] == NSDragOperationNone) return NO;
+    int64_t collection = [self collectionIDAtIndex:self.dropIndex];
+    self.dropIndex = -1;
+    return self.onDropClips(collection);
+}
+
 - (void)scrollWheel:(NSEvent *)event {
+    if (self.editor) return; // keep the name field in view
     CGFloat dx = event.scrollingDeltaX, dy = event.scrollingDeltaY;
     if (!event.hasPreciseScrollingDeltas) { dx *= 10; dy *= 10; }
     CGFloat delta = self.orientation == OCTabsVertical ? dy : (fabs(dx) > fabs(dy) ? dx : dy);
+    [self.offsetSpring stop];
     self.offset -= delta;
     [self clampOffset];
     [self layoutEditor];
@@ -372,6 +465,7 @@ NSColor *OCTabColor(NSString *key, int64_t collectionID) {
     [field setAccessibilityLabel:collectionID ? OCText(@"Ubah nama koleksi", @"Rename collection") : OCText(@"Nama koleksi baru", @"New collection name")];
     self.editor = field;
     [self addSubview:field];
+    if (self.onLengthChange) self.onLengthChange();
     [self scrollIndexToVisible:self.editingIndex];
     [self.window makeFirstResponder:field];
     // Not -selectText:, which ends editing and would cancel the field right away.
@@ -395,6 +489,7 @@ NSColor *OCTabColor(NSString *key, int64_t collectionID) {
     [field removeFromSuperview];
     [self clampOffset];
     self.needsDisplay = YES;
+    if (self.onLengthChange) self.onLengthChange();
     if (commit && changed && self.onCommit) self.onCommit(identifier,name);
     if (self.onEndEditing) self.onEndEditing();
 }

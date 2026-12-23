@@ -17,6 +17,7 @@ NSColor *OCTabColor(NSString *key, int64_t collectionID);  // unknown or empty k
 @property(nonatomic) int64_t selectedID;                          // 0 = Riwayat
 @property(nonatomic, copy) void (^onSelect)(int64_t collectionID);
 @property(nonatomic, copy) void (^onAdd)(void);
+@property(nonatomic, copy) BOOL (^onDropClips)(int64_t collectionID); // clips dragged from the results
 @property(nonatomic, copy) void (^onClickEmpty)(void);
 @property(nonatomic, copy) NSMenu *(^onContext)(int64_t collectionID); // not called for 0
 // Inline naming: `beginEditingCollectionID:` turns a tab (or a new slot at the end, for id 0) into a text field.
@@ -29,6 +30,8 @@ NSColor *OCTabColor(NSString *key, int64_t collectionID);  // unknown or empty k
 @property(nonatomic, readonly) NSInteger selectedIndex;
 - (instancetype)initWithFrame:(NSRect)frame orientation:(OCTabsOrientation)orientation;
 - (int64_t)collectionIDAtIndex:(NSInteger)index;                   // clamps; index 0 returns 0
+@property(nonatomic, readonly) CGFloat contentLength;               // full length of the strip or rail
+@property(nonatomic, copy) void (^onLengthChange)(void);
 - (void)scrollSelectedToVisible;
 - (void)beginEditingCollectionID:(int64_t)collectionID;
 - (void)cancelEditing;

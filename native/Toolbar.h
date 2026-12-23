@@ -7,9 +7,13 @@ extern const CGFloat OCToolbarHeight;
 @interface OCEditableTextField : NSTextField
 @end
 
-NSView *OCToolbarSurface(NSRect frame, NSView *parent);
-// Liquid Glass when the preference is on (macOS 26+), otherwise the soft toolbar capsule.
-// Returns the surface to place and hide; subviews go into *content.
-NSView *OCGlassSurface(NSRect frame, NSView *parent, CGFloat radius, NSView **content);
-NSPopUpButton *OCGlassPopup(NSRect frame, NSView *parent);
+// Quiet capsule for controls that sit on glass; glass is never stacked on glass.
+NSView *OCFillSurface(NSRect frame, NSView *parent, CGFloat radius);
+// A floating surface: Liquid Glass (macOS 26+), a blurred material when the preference is off, or a
+// solid fill with Reduce Transparency. Subviews go into *content, which has the surface's bounds.
+BOOL OCUsesGlass(void);
+NSView *OCGlassSurface(NSRect frame, NSView *parent, CGFloat radius, BOOL interactive, NSView **content);
+// Groups neighbouring glass surfaces so the system renders them together. Add surfaces to the result.
+NSView *OCGlassGroup(NSRect frame, NSView *parent);
+NSPopUpButton *OCSettingsPopup(NSRect frame, NSView *parent);
 NSButton *OCToolbarIcon(NSRect frame, NSView *parent, NSString *symbol, NSString *label, id target, SEL action);

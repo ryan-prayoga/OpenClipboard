@@ -1,5 +1,8 @@
 #import "Native.h"
 #import "Results.h"
+#import "Motion.h"
+
+NSPasteboardType const OCClipDragType = @"dev.ryanprayoga.openclipboard.clip";
 
 static CGFloat const CardWidth = 224;
 static CGFloat const CardStep = 237;
@@ -78,10 +81,7 @@ static BOOL IncreaseContrast(void) {
     return NSWorkspace.sharedWorkspace.accessibilityDisplayShouldIncreaseContrast;
 }
 
-// Metadata text switches to the primary label color when Increase Contrast is on.
-static NSColor *Secondary(void) {
-    return IncreaseContrast() ? NSColor.labelColor : NSColor.secondaryLabelColor;
-}
+static NSColor *Secondary(void) { return OCPanelSecondaryColor(); }
 
 static NSColor *KindColor(NSString *kind) {
     return @{@"teks":NSColor.systemBlueColor, @"url":NSColor.systemTealColor,
@@ -136,12 +136,16 @@ static NSString *ActivityTime(NSNumber *timestamp) {
         return [NSDateFormatter localizedStringFromDate:date dateStyle:NSDateFormatterShortStyle
                                               timeStyle:NSDateFormatterNoStyle];
     }
+    // Month names follow the app language; the region still comes from the system.
     static NSDateFormatter *sameYear;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{
+    NSString *language = OCUsesEnglish() ? @"en" : @"id";
+    if (![sameYear.locale.languageCode isEqualToString:language]) {
+        NSString *region = NSLocale.currentLocale.countryCode;
         sameYear = [NSDateFormatter new];
+        sameYear.locale = [NSLocale localeWithLocaleIdentifier:
+            region.length ? [NSString stringWithFormat:@"%@_%@",language,region] : language];
         [sameYear setLocalizedDateFormatFromTemplate:@"dMMM"];
-    });
+    }
     return [sameYear stringFromDate:date];
 }
 
@@ -212,12 +216,24 @@ static void DrawCollectionDots(NSArray<NSColor *> *colors, CGFloat right, CGFloa
 
 @interface OCResults () <NSDraggingSource>
 @property(nonatomic, copy) NSData *compactRowOffsets;
+@property(nonatomic, strong) OCSpring *highlight;   // frame of the lead selection
+@property(nonatomic) NSRect shownHighlight;         // last place it was put, cleared when it moves on
+@property(nonatomic, strong) OCSpring *arrival;     // 1 -> 0 while changed rows move into place
+@property(nonatomic, strong) OCSpring *scroller;    // clip view origin during animated scrolling
+@property(nonatomic) NSPoint scrolledTo;
+@property(nonatomic, copy) NSDictionary<NSNumber *, NSValue *> *rowShifts; // clip id -> starting offset
+@property(nonatomic, copy) NSSet<NSNumber *> *arrivingIDs;
+@property(nonatomic) BOOL hasShownRows;
+// Drawn rows, kept only while something animates so each frame does not lay out text again.
+@property(nonatomic, strong) NSMutableDictionary<NSNumber *, NSImage *> *rowImages;
 @property(nonatomic, copy, readwrite) NSIndexSet *selectedIndexes;
 @property(nonatomic) NSInteger selectionAnchor;
 @property(nonatomic, copy) NSArray<OCRowAccessibility *> *accessibleRows;
 @property(nonatomic, strong) NSImageView *emptyIcon;
 @property(nonatomic, strong) NSTextField *emptyTitle;
 @property(nonatomic, strong) NSTextField *emptyDetail;
+@property(nonatomic, copy, readwrite) NSArray<NSNumber *> *draggedIDs;
+@property(nonatomic, copy) NSArray<NSNumber *> *preparedDragIDs;
 @property(nonatomic, strong) NSNumber *lastClickID;
 @property(nonatomic) NSTimeInterval lastClickAt;
 @property(nonatomic) NSPoint lastClickPoint;
@@ -246,6 +262,8 @@ static void DrawCollectionDots(NSArray<NSColor *> *colors, CGFloat right, CGFloa
         _selected = -1;
         _selectionAnchor = -1;
         _selectedIndexes = [NSIndexSet indexSet];
+        _rowImages = [NSMutableDictionary dictionary];
+        [self makeSprings];
         _emptyIcon = [[NSImageView alloc] initWithFrame:NSZeroRect];
         _emptyIcon.imageScaling = NSImageScaleProportionallyUpOrDown;
         _emptyIcon.hidden = YES;
@@ -268,6 +286,22 @@ static void DrawCollectionDots(NSArray<NSColor *> *colors, CGFloat right, CGFloa
     return self;
 }
 
+- (void)makeSprings {
+    __weak OCResults *weakSelf = self;
+    _highlight = [[OCSpring alloc] initWithResponse:0.28 precision:0.3 update:^(NSRect value) {
+        OCResults *results = weakSelf;
+        [results setNeedsDisplayInRect:NSInsetRect(NSUnionRect(results.shownHighlight,value),-2,-2)];
+        results.shownHighlight = value;
+    }];
+    _arrival = [[OCSpring alloc] initWithResponse:0.28 precision:0.003 update:^(__unused NSRect value) {
+        OCResults *results = weakSelf;
+        [results setNeedsDisplayInRect:results.visibleRect];
+    }];
+    _scroller = [[OCSpring alloc] initWithResponse:0.3 precision:0.3 update:^(NSRect value) {
+        [weakSelf applyScroll:value.origin];
+    }];
+}
+
 - (BOOL)isFlipped { return YES; }
 - (BOOL)acceptsFirstResponder { return YES; }
 - (BOOL)acceptsFirstMouse:(NSEvent *)event { return YES; }
@@ -276,11 +310,13 @@ static void DrawCollectionDots(NSArray<NSColor *> *colors, CGFloat right, CGFloa
 - (void)setCollectionInfo:(NSDictionary<NSNumber *, NSDictionary *> *)collectionInfo {
     if ([_collectionInfo isEqualToDictionary:collectionInfo]) return;
     _collectionInfo = [collectionInfo copy];
+    [self.rowImages removeAllObjects];
     [self setNeedsDisplay:YES];
 }
 
 - (void)setRows:(NSArray<NSDictionary *> *)rows {
     _rows = [rows copy];
+    [self.rowImages removeAllObjects];
     NSMutableData *offsets = [NSMutableData dataWithLength:(_rows.count + 1) * sizeof(CGFloat)];
     CGFloat *positions = offsets.mutableBytes;
     positions[0] = RowInset;
@@ -310,12 +346,60 @@ static void DrawCollectionDots(NSArray<NSColor *> *colors, CGFloat right, CGFloa
     return NSMakeRect(3, top, MAX(0, self.bounds.size.width - 6), positions[index + 1] - top - 3);
 }
 
+// Where a row is drawn right now; it differs from rowFrame: only while rows are moving.
+- (NSRect)displayFrame:(NSInteger)index {
+    NSRect frame = [self rowFrame:index];
+    if (!self.arrival.running) return frame;
+    NSValue *shift = self.rowShifts[self.rows[(NSUInteger)index][@"id"]];
+    CGFloat remaining = self.arrival.value.origin.x;
+    return shift ? NSOffsetRect(frame, shift.pointValue.x * remaining, shift.pointValue.y * remaining) : frame;
+}
+
+// Rows that stay slide from their old place; new ones fade in with a short move.
+- (void)animateFrom:(NSDictionary<NSNumber *, NSValue *> *)previous {
+    NSRect visible = self.visibleRect;
+    CGFloat reach = self.horizontal ? NSWidth(visible) : NSHeight(visible);
+    NSMutableDictionary<NSNumber *, NSValue *> *shifts = [NSMutableDictionary dictionary];
+    NSMutableSet<NSNumber *> *arriving = [NSMutableSet set];
+    for (NSInteger index = 0; (NSUInteger)index < self.rows.count; index++) {
+        NSNumber *identifier = self.rows[(NSUInteger)index][@"id"];
+        NSRect frame = [self rowFrame:index];
+        NSValue *old = previous[identifier];
+        if (old) {
+            CGFloat dx = NSMinX(old.rectValue) - NSMinX(frame), dy = NSMinY(old.rectValue) - NSMinY(frame);
+            dx = MAX(-reach, MIN(reach, dx));
+            dy = MAX(-reach, MIN(reach, dy));
+            if (dx != 0 || dy != 0) shifts[identifier] = [NSValue valueWithPoint:NSMakePoint(dx,dy)];
+        } else if (NSIntersectsRect(frame, visible)) {
+            [arriving addObject:identifier];
+            shifts[identifier] = [NSValue valueWithPoint:self.horizontal ? NSMakePoint(18,0) : NSMakePoint(0,10)];
+        }
+    }
+    if (!shifts.count) return;
+    self.rowShifts = shifts;
+    self.arrivingIDs = arriving;
+    self.arrival.value = OCScalar(1);
+    [self.arrival animateTo:NSZeroRect completion:nil];
+}
+
+- (void)moveHighlightAnimated:(BOOL)animated {
+    NSRect target = [self rowFrame:self.selected];
+    if (animated && self.window.isVisible && !NSIsEmptyRect(target) && !NSIsEmptyRect(self.highlight.value)) {
+        [self.highlight animateTo:target completion:nil];
+    } else {
+        [self setNeedsDisplayInRect:NSInsetRect(NSUnionRect(self.shownHighlight,target),-2,-2)];
+        self.shownHighlight = target;
+        self.highlight.value = target;
+    }
+}
+
 - (void)layoutRows {
     NSSize viewport = self.enclosingScrollView.contentSize;
     if (viewport.width < 1) return;
     CGFloat height = self.rows.count ? NSMaxY([self rowFrame:(NSInteger)self.rows.count - 1]) + 8 : 60;
     CGFloat width = self.horizontal ? 4 + self.rows.count * CardStep : viewport.width;
     [self setFrameSize:NSMakeSize(MAX(viewport.width,width), MAX(viewport.height,height))];
+    [self moveHighlightAnimated:self.highlight.running];
     BOOL showEmpty = !self.rows.count && self.emptyTitle.stringValue.length;
     CGFloat textWidth = MIN(320, MAX(0, viewport.width - 32));
     CGFloat textX = round((viewport.width - textWidth) / 2);
@@ -341,7 +425,10 @@ static void DrawCollectionDots(NSArray<NSColor *> *colors, CGFloat right, CGFloa
     if (NSIsEmptyRect(row) || !scroll) return;
 
     NSClipView *clip = scroll.contentView;
-    NSRect visible = [self convertRect:clip.bounds fromView:clip];
+    NSRect bounds = clip.bounds;
+    // Repeated arrow keys continue from where the scroll is heading.
+    if (self.scroller.running) bounds.origin = self.scroller.target.origin;
+    NSRect visible = [self convertRect:bounds fromView:clip];
     NSRect target = visible;
     if (self.horizontal) {
         if (NSMinX(row) < NSMinX(visible)) target.origin.x = NSMinX(row);
@@ -352,10 +439,55 @@ static void DrawCollectionDots(NSArray<NSColor *> *colors, CGFloat right, CGFloa
     }
     if (!NSEqualPoints(target.origin,visible.origin)) {
         NSRect constrained = [clip constrainBoundsRect:[clip convertRect:target fromView:self]];
-        [clip scrollToPoint:constrained.origin];
-        [scroll reflectScrolledClipView:clip];
+        [self scrollTo:constrained.origin];
     }
     [self setNeedsDisplayInRect:row];
+}
+
+- (void)scrollTo:(NSPoint)origin {
+    NSClipView *clip = self.enclosingScrollView.contentView;
+    if (!self.scroller.running) {
+        self.scrolledTo = clip.bounds.origin;
+        self.scroller.value = (NSRect){clip.bounds.origin, NSZeroSize};
+    }
+    if (self.window.isVisible) {
+        [self.scroller animateTo:(NSRect){origin, NSZeroSize} completion:nil];
+    } else {
+        self.scroller.value = (NSRect){origin, NSZeroSize};
+        [self applyScroll:origin];
+    }
+}
+
+- (void)applyScroll:(NSPoint)origin {
+    NSScrollView *scroll = self.enclosingScrollView;
+    NSClipView *clip = scroll.contentView;
+    // The trackpad or a new layout moved the list meanwhile; leave it there.
+    NSPoint current = clip.bounds.origin;
+    if (self.scroller.running && (fabs(current.x-self.scrolledTo.x) > 1 || fabs(current.y-self.scrolledTo.y) > 1)) {
+        [self.scroller stop];
+        return;
+    }
+    NSRect bounds = clip.bounds;
+    bounds.origin = origin;
+    [clip scrollToPoint:[clip constrainBoundsRect:bounds].origin];
+    [scroll reflectScrolledClipView:clip];
+    self.scrolledTo = clip.bounds.origin;
+}
+
+- (void)scrollBy:(CGFloat)distance {
+    NSClipView *clip = self.enclosingScrollView.contentView;
+    NSRect bounds = clip.bounds;
+    if (self.scroller.running) bounds.origin = self.scroller.target.origin;
+    if (self.horizontal) bounds.origin.x += distance;
+    else bounds.origin.y += distance;
+    [self scrollTo:[clip constrainBoundsRect:bounds].origin];
+}
+
+- (void)finishScrolling {
+    if (!self.scroller.running) return;
+    NSRect target = self.scroller.target;
+    self.scroller.value = target;
+    [self applyScroll:target.origin];
 }
 
 - (void)showEmptyTitle:(NSString *)title detail:(NSString *)detail symbol:(NSString *)symbol announce:(BOOL)announce {
@@ -372,6 +504,7 @@ static void DrawCollectionDots(NSArray<NSColor *> *colors, CGFloat right, CGFloa
 
 - (void)invalidateClip:(NSNumber *)identifier {
     if (!identifier) return;
+    [self.rowImages removeObjectForKey:identifier];
     NSUInteger index = [self.rows indexOfObjectPassingTest:^BOOL(NSDictionary *row, __unused NSUInteger index, __unused BOOL *stop) {
         return [row[@"id"] isEqual:identifier];
     }];
@@ -426,6 +559,7 @@ static void DrawCollectionDots(NSArray<NSColor *> *colors, CGFloat right, CGFloa
     self.selectionAnchor = anchor;
     self.selectedIndexes = indexes;
     if (changed) {
+        [self moveHighlightAnimated:indexes.count == 1];
         self.needsDisplay = YES;
         NSAccessibilityPostNotification(self,NSAccessibilitySelectedChildrenChangedNotification);
     }
@@ -484,7 +618,16 @@ static void DrawCollectionDots(NSArray<NSColor *> *colors, CGFloat right, CGFloa
         if ([identifier isEqual:anchorID]) anchor = (NSInteger)index;
     }
     NSInteger oldLead = self.selected;
+    NSMutableDictionary<NSNumber *, NSValue *> *previous = [NSMutableDictionary dictionary];
+    NSRect visible = self.visibleRect;
+    for (NSInteger index = 0; (NSUInteger)index < self.rows.count; index++) {
+        NSRect frame = [self displayFrame:index];
+        if (NSIntersectsRect(frame, visible)) previous[[self identifierAtIndex:index]] = [NSValue valueWithRect:frame];
+    }
     self.rows = rows;
+    // The first page simply opens with the panel.
+    if (self.hasShownRows && self.window.isVisible) [self animateFrom:previous];
+    if (rows.count) self.hasShownRows = YES;
     if (oldLead < 0 && anchorID && rows.count) {
         // Refreshing the history should preserve an intentionally empty selection.
         if (anchor < 0) anchor = MIN(self.selectionAnchor,(NSInteger)rows.count-1);
@@ -500,56 +643,132 @@ static void DrawCollectionDots(NSArray<NSColor *> *colors, CGFloat right, CGFloa
 }
 
 - (void)drawRect:(NSRect)dirtyRect {
-    NSInteger first = self.horizontal ? MAX(0, (NSInteger)floor((NSMinX(dirtyRect) - 3) / CardStep) - 1)
-                                      : [self compactRowIndexAtY:NSMinY(dirtyRect)];
+    BOOL moving = self.arrival.running;
+    NSInteger first = moving ? 0 : self.horizontal ? MAX(0, (NSInteger)floor((NSMinX(dirtyRect) - 3) / CardStep) - 1)
+                                                   : [self compactRowIndexAtY:NSMinY(dirtyRect)];
+    NSMutableIndexSet *shown = [NSMutableIndexSet indexSet];
     for (NSInteger index = first; (NSUInteger)index < self.rows.count; index++) {
-        NSRect rect = [self rowFrame:index];
-        if ((self.horizontal && NSMinX(rect) > NSMaxX(dirtyRect)) ||
-            (!self.horizontal && NSMinY(rect) > NSMaxY(dirtyRect))) break;
-        if (!NSIntersectsRect(rect, dirtyRect)) continue;
-        [self drawEntry:self.rows[(NSUInteger)index] rect:rect selected:[self.selectedIndexes containsIndex:(NSUInteger)index]
-                lead:index == self.selected];
-        if (self.preparingDrag && [self.rows[(NSUInteger)index][@"id"] isEqual:self.pressedClipID]) {
+        NSRect rect = [self displayFrame:index];
+        if (!moving && ((self.horizontal && NSMinX(rect) > NSMaxX(dirtyRect)) ||
+            (!self.horizontal && NSMinY(rect) > NSMaxY(dirtyRect)))) break;
+        if (NSIntersectsRect(rect, dirtyRect)) [shown addIndex:(NSUInteger)index];
+    }
+
+    BOOL animating = moving || self.highlight.running || self.scroller.running;
+    if (!animating) [self.rowImages removeAllObjects];
+    CGContextRef context = NSGraphicsContext.currentContext.CGContext;
+    CGFloat arrivingAlpha = moving ? MAX(0, MIN(1, 1 - self.arrival.value.origin.x)) : 1;
+    CGFloat (^alpha)(NSUInteger) = ^CGFloat(NSUInteger index) {
+        return moving && [self.arrivingIDs containsObject:self.rows[index][@"id"]] ? arrivingAlpha : 1;
+    };
+    // Surfaces first, then the moving highlight, then the text that sits on both.
+    [shown enumerateIndexesUsingBlock:^(NSUInteger index, __unused BOOL *stop) {
+        BOOL extra = [self.selectedIndexes containsIndex:index] && (NSInteger)index != self.selected;
+        if (!self.horizontal && !extra) return;
+        CGContextSaveGState(context);
+        CGContextSetAlpha(context, alpha(index));
+        [self drawSurface:[self displayFrame:(NSInteger)index] selected:extra lead:NO];
+        CGContextRestoreGState(context);
+    }];
+    if (self.selected >= 0 && !NSIsEmptyRect(self.highlight.value)) {
+        CGContextSaveGState(context);
+        CGContextSetAlpha(context, (NSUInteger)self.selected < self.rows.count ? alpha((NSUInteger)self.selected) : 1);
+        [self drawSurface:self.highlight.value selected:YES lead:YES];
+        CGContextRestoreGState(context);
+    }
+    [shown enumerateIndexesUsingBlock:^(NSUInteger index, __unused BOOL *stop) {
+        NSRect rect = [self displayFrame:(NSInteger)index];
+        CGContextSaveGState(context);
+        CGContextSetAlpha(context, alpha(index));
+        NSImage *image = animating ? [self imageForRow:self.rows[index] size:rect.size] : nil;
+        if (image) {
+            [image drawInRect:rect fromRect:NSZeroRect operation:NSCompositingOperationSourceOver fraction:1
+                respectFlipped:YES hints:nil];
+        } else {
+            [self drawEntry:self.rows[index] rect:rect];
+        }
+        CGContextRestoreGState(context);
+        if (self.preparingDrag && [self.rows[index][@"id"] isEqual:self.pressedClipID]) {
             NSBezierPath *outline = Rounded(NSInsetRect(rect,1,1), self.horizontal ? 17 : 11);
             [[NSColor.controlAccentColor colorWithAlphaComponent:IncreaseContrast() ? 0.95 : 0.65] setStroke];
             outline.lineWidth = 2;
             [outline stroke];
         }
-    }
+    }];
 }
 
-- (void)drawEntry:(NSDictionary *)entry rect:(NSRect)rect selected:(BOOL)selected lead:(BOOL)lead {
+- (NSImage *)imageForRow:(NSDictionary *)entry size:(NSSize)size {
+    NSNumber *identifier = entry[@"id"];
+    NSImage *image = self.rowImages[identifier];
+    if (image && NSEqualSizes(image.size,size)) return image;
+    // Enough for one screen; a long held arrow key starts over instead of growing without limit.
+    if (self.rowImages.count >= 32) [self.rowImages removeAllObjects];
+    CGFloat scale = self.window.backingScaleFactor ?: 2;
+    size_t width = (size_t)ceil(size.width*scale), height = (size_t)ceil(size.height*scale);
+    CGColorSpaceRef space = self.window.colorSpace.CGColorSpace ?: NSColorSpace.sRGBColorSpace.CGColorSpace;
+    CGContextRef bitmap = CGBitmapContextCreate(NULL,width,height,8,0,space,
+        (CGBitmapInfo)kCGImageAlphaPremultipliedFirst | kCGBitmapByteOrder32Host);
+    if (!bitmap) return nil;
+    CGContextTranslateCTM(bitmap,0,height);
+    CGContextScaleCTM(bitmap,scale,-scale);
+    [NSGraphicsContext saveGraphicsState];
+    NSGraphicsContext.currentContext = [NSGraphicsContext graphicsContextWithCGContext:bitmap flipped:YES];
+    [self drawEntry:entry rect:(NSRect){NSZeroPoint,size}];
+    [NSGraphicsContext restoreGraphicsState];
+    CGImageRef drawn = CGBitmapContextCreateImage(bitmap);
+    CGContextRelease(bitmap);
+    if (!drawn) return nil;
+    image = [[NSImage alloc] initWithCGImage:drawn size:size];
+    CGImageRelease(drawn);
+    self.rowImages[identifier] = image;
+    return image;
+}
+
+- (void)viewDidChangeEffectiveAppearance {
+    [super viewDidChangeEffectiveAppearance];
+    [self.rowImages removeAllObjects];
+    self.needsDisplay = YES;
+}
+
+- (void)viewDidChangeBackingProperties {
+    [super viewDidChangeBackingProperties];
+    [self.rowImages removeAllObjects];
+}
+
+// Card background, or the neutral fill behind a selected clip.
+- (void)drawSurface:(NSRect)rect selected:(BOOL)selected lead:(BOOL)lead {
+    BOOL dark = DarkAppearance();
+    NSColor *accent = NSColor.controlAccentColor;
+    NSBezierPath *outline = Rounded(NSInsetRect(rect,0.5,0.5), self.horizontal ? 17 : 11);
+    BOOL contrast = IncreaseContrast();
+    NSColor *neutral = dark ? [NSColor colorWithWhite:0.12 alpha:contrast ? 0.8 : 0.42]
+                            : [NSColor colorWithWhite:0.98 alpha:contrast ? 0.85 : 0.39];
+    // Selection uses the same neutral fill as the tabs; accent only for Increase Contrast.
+    NSColor *fill = selected ? [NSColor.whiteColor colorWithAlphaComponent:dark ? 0.16 : 0.60] : neutral;
+    [fill setFill];
+    [outline fill];
+    NSColor *selectedStroke = contrast ? [accent colorWithAlphaComponent:lead ? 0.92 : 0.55]
+        : [(dark ? NSColor.whiteColor : NSColor.blackColor) colorWithAlphaComponent:
+            lead ? (dark ? 0.42 : 0.22) : (dark ? 0.22 : 0.10)];
+    NSColor *stroke = selected ? selectedStroke
+        : [(dark ? NSColor.whiteColor : NSColor.blackColor) colorWithAlphaComponent:
+            contrast ? 0.55 : dark ? 0.15 : 0.10];
+    [stroke setStroke];
+    outline.lineWidth = 1;
+    [outline stroke];
+}
+
+- (void)drawEntry:(NSDictionary *)entry rect:(NSRect)rect {
     NSString *kind = entry[@"kind"] ?: @"teks";
     NSString *title = [entry[@"title"] length] ? entry[@"title"] : OCText(@"(Teks kosong)", @"(Empty text)");
     NSImage *thumbnail = self.images[entry[@"id"]];
     NSColor *tint = KindColor(kind);
     NSColor *swatch = Swatch(entry[@"color"]);
-    NSColor *accent = NSColor.controlAccentColor;
     BOOL dark = DarkAppearance();
     BOOL pinned = [entry[@"pinned"] boolValue];
     BOOL imageKind = [kind isEqualToString:@"gambar"];
     NSString *host = [kind isEqualToString:@"url"] ? [NSURL URLWithString:title].host : nil;
     NSString *imageSize = imageKind ? [NSString stringWithFormat:@"%@ × %@",entry[@"width"],entry[@"height"]] : nil;
-
-    NSBezierPath *outline = Rounded(NSInsetRect(rect,0.5,0.5), self.horizontal ? 17 : 11);
-    if (self.horizontal || selected) {
-        BOOL contrast = IncreaseContrast();
-        NSColor *neutral = dark ? [NSColor colorWithWhite:0.12 alpha:contrast ? 0.8 : 0.42]
-                                : [NSColor colorWithWhite:0.98 alpha:contrast ? 0.85 : 0.39];
-        // Selection uses the same soft neutral glass as the tabs and toolbar; accent only for Increase Contrast.
-        NSColor *fill = selected ? [NSColor.whiteColor colorWithAlphaComponent:dark ? 0.16 : 0.60] : neutral;
-        [fill setFill];
-        [outline fill];
-        NSColor *selectedStroke = contrast ? [accent colorWithAlphaComponent:lead ? 0.92 : 0.55]
-            : [(dark ? NSColor.whiteColor : NSColor.blackColor) colorWithAlphaComponent:
-                lead ? (dark ? 0.42 : 0.22) : (dark ? 0.22 : 0.10)];
-        NSColor *stroke = selected ? selectedStroke
-            : [(dark ? NSColor.whiteColor : NSColor.blackColor) colorWithAlphaComponent:
-                contrast ? 0.55 : dark ? 0.15 : 0.10];
-        [stroke setStroke];
-        outline.lineWidth = 1;
-        [outline stroke];
-    }
 
     if (self.horizontal) {
         [self drawCard:rect entry:entry kind:kind title:title host:host tint:tint swatch:swatch thumbnail:thumbnail
@@ -738,6 +957,7 @@ static void DrawCollectionDots(NSArray<NSColor *> *colors, CGFloat right, CGFloa
     }];
     for (NSDictionary *row in selection) {
         if ([row[@"id"] isEqual:self.pressedClipID]) {
+            self.preparedDragIDs = [selection valueForKey:@"id"];
             self.prepareDrag(selection);
             return;
         }
@@ -767,25 +987,29 @@ static void DrawCollectionDots(NSArray<NSColor *> *colors, CGFloat right, CGFloa
     NSURL *directory = nil;
     for (NSPasteboardItem *item in items) {
         AddDragFile(item,dragItems.count+1,&directory);
+        [item setData:NSData.data forType:OCClipDragType];
         NSDraggingItem *dragItem = [[NSDraggingItem alloc] initWithPasteboardWriter:item];
         [dragItem setDraggingFrame:NSMakeRect(point.x-12,point.y-12,24,24)
             contents:dragItems.count ? nil : icon];
         [dragItems addObject:dragItem];
     }
     self.dragImageDirectory = directory;
+    self.draggedIDs = self.preparedDragIDs;
     NSDraggingSession *session = [self beginDraggingSessionWithItems:dragItems event:event source:self];
     session.draggingFormation = NSDraggingFormationNone;
 }
 
 - (NSDragOperation)draggingSession:(NSDraggingSession *)session sourceOperationMaskForDraggingContext:(NSDraggingContext)context {
-    return context == NSDraggingContextOutsideApplication ? NSDragOperationCopy : NSDragOperationNone;
+    return context == NSDraggingContextOutsideApplication ? NSDragOperationCopy : NSDragOperationLink;
 }
 
 - (void)draggingSession:(NSDraggingSession *)session endedAtPoint:(NSPoint)point operation:(NSDragOperation)operation {
     // An accepting app can read the image asynchronously after the drop.
-    if (operation == NSDragOperationNone && self.dragImageDirectory)
+    // Dropping on a collection tab only links the clip, so its files are not needed either.
+    if ((operation == NSDragOperationNone || operation == NSDragOperationLink) && self.dragImageDirectory)
         [NSFileManager.defaultManager removeItemAtURL:self.dragImageDirectory error:nil];
     self.dragImageDirectory = nil;
+    self.draggedIDs = nil;
 }
 
 - (NSMenu *)menuForEvent:(NSEvent *)event {
@@ -793,7 +1017,8 @@ static void DrawCollectionDots(NSArray<NSColor *> *colors, CGFloat right, CGFloa
     NSInteger index = [self indexAt:[self convertPoint:event.locationInWindow fromView:nil]];
     if (index < 0 || !self.contextMenu) return nil;
     [self.window makeFirstResponder:self];
-    if (self.picked) self.picked(index, OCResultSelect);
+    // A right-click inside a multiple selection acts on all of it.
+    if (self.picked && ![self.selectedIndexes containsIndex:(NSUInteger)index]) self.picked(index, OCResultSelect);
     return self.contextMenu(index);
 }
 

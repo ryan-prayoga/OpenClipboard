@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::clip::{IMAGE_LIMIT, Part, TEXT_LIMIT, Thumbnail, is_image_type};
+use crate::clip::{DISK_LIMIT, IMAGE_LIMIT, Part, TEXT_LIMIT, Thumbnail, is_image_type};
 use crate::history::{Error, History};
 
 #[repr(C)]
@@ -62,7 +62,7 @@ enum Request {
         id: i64,
     },
     Pin {
-        id: i64,
+        ids: Vec<i64>,
         pinned: bool,
     },
     CreateCollection {
@@ -80,7 +80,7 @@ enum Request {
         id: i64,
     },
     Membership {
-        id: i64,
+        ids: Vec<i64>,
         collection: i64,
         add: bool,
     },
@@ -96,6 +96,7 @@ enum Request {
     Retention {
         days: u16,
     },
+    Usage,
 }
 
 static WORKER: OnceLock<mpsc::SyncSender<Work>> = OnceLock::new();
@@ -376,7 +377,7 @@ fn handle_request(history: &mut History, request: Request) -> Result<(), Error> 
             unsafe { oc_preview_image(ticket, id, bytes.as_ptr(), bytes.len()) };
             return Ok(());
         }
-        Request::Pin { id, pinned } => history.pin(id, pinned)?,
+        Request::Pin { ids, pinned } => history.pin(&ids, pinned)?,
         Request::CreateCollection { name } => {
             let id = history.create_collection(&name)?;
             emit(json!({"kind":"created", "id":id}));
@@ -386,13 +387,17 @@ fn handle_request(history: &mut History, request: Request) -> Result<(), Error> 
         Request::SetCollectionColor { id, color } => history.set_collection_color(id, &color)?,
         Request::DeleteCollection { id } => history.delete_collection(id)?,
         Request::Membership {
-            id,
+            ids,
             collection,
             add,
-        } => history.membership(id, collection, add)?,
+        } => history.membership(&ids, collection, add)?,
         Request::Pasted { id } => history.mark_pasted(id)?,
         Request::DeleteMany { .. } | Request::UndoDelete { .. } | Request::Clear { .. } => {
             unreachable!("handled with the undo state")
+        }
+        Request::Usage => {
+            emit(json!({"kind":"usage", "bytes":history.usage()?, "limit":DISK_LIMIT}));
+            return Ok(());
         }
         Request::Retention { days } => {
             history.set_retention_days(days);
