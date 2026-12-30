@@ -7,8 +7,9 @@ openclipboard.ryanprayoga.dev, openclipboard.dibuatryan.com {
 	root * /var/www/openclipboard.ryanprayoga.dev
 	# Nama berkas tidak memakai hash, jadi HTML, CSS, dan JS wajib divalidasi ulang
 	# supaya pengunjung tidak mendapat campuran versi lama dan baru setelah deploy.
+	# `private` perlu supaya Cloudflare tidak menyimpannya dan menimpanya jadi max-age 4 jam.
 	@fresh path / */ *.html *.css *.js
-	header @fresh Cache-Control "no-cache"
+	header @fresh Cache-Control "private, no-cache"
 	@assets {
 		path /assets/*
 		file
