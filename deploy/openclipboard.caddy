@@ -1,0 +1,18 @@
+# Salinan konfigurasi live di VPS: /etc/caddy/sites/openclipboard.ryanprayoga.dev.caddy
+# scripts/deploy-site.sh hanya mengirim isi site/. Kalau berkas ini berubah, pasang ulang di VPS.
+
+openclipboard.ryanprayoga.dev, openclipboard.dibuatryan.com {
+	import common_headers
+	import error_pages
+	root * /var/www/openclipboard.ryanprayoga.dev
+	# Nama berkas tidak memakai hash, jadi HTML, CSS, dan JS wajib divalidasi ulang
+	# supaya pengunjung tidak mendapat campuran versi lama dan baru setelah deploy.
+	@fresh path / */ *.html *.css *.js
+	header @fresh Cache-Control "no-cache"
+	@assets {
+		path /assets/*
+		file
+	}
+	header @assets Cache-Control "public, max-age=86400"
+	file_server
+}
