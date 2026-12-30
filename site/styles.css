@@ -77,8 +77,6 @@ nav a:hover, nav a[aria-current] { text-decoration: underline; }
 .pitch .button { margin-top: 32px; min-height: 56px; padding-inline: 30px; border-radius: 28px; font-size: 1.125rem; }
 .fine { margin-top: 18px; max-width: 31em; font-size: 0.9375rem; line-height: 1.55; color: #e3e6ff; }
 .news { margin-top: 6px; }
-[data-release] { opacity: 0; transition: opacity 300ms; }
-[data-release].ready { opacity: 1; }
 
 .note { border-radius: 16px; background: #fff; color: var(--ink); box-shadow: 0 36px 80px rgb(8 10 48 / 0.42); }
 .titlebar { position: relative; display: flex; align-items: center; gap: 8px; height: 42px; padding-inline: 16px; border-radius: 16px 16px 0 0; background: #eceef5; font-size: 0.8125rem; font-weight: 600; }

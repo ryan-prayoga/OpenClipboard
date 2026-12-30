@@ -1,11 +1,18 @@
 #!/usr/bin/env python3
-"""Isi site/rilis/index.html dari docs/releases/v*.md. Tanggal diambil dari tag git."""
+"""Perbarui halaman site/ dari rilis yang ada.
+
+Catatan rilis diambil dari docs/releases/v*.md dan tanggalnya dari tag git. Tautan
+unduh, versi, dan ukuran DMG diambil dari rilis GitHub versi terbaru.
+"""
 import html
 import re
 import subprocess
+import urllib.error
+import urllib.request
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
+HOME = ROOT / "site/index.html"
 PAGE = ROOT / "site/rilis/index.html"
 REPO = "https://github.com/ryan-prayoga/OpenClipboard"
 MONTHS = "Januari Februari Maret April Mei Juni Juli Agustus September Oktober November Desember".split()
@@ -57,6 +64,14 @@ versions = sorted(notes.keys() & dates.keys(), key=lambda v: [int(n) for n in v[
 if not versions:
     raise SystemExit("Tidak ada catatan rilis yang punya tag git. Jalankan `git fetch --tags` dulu.")
 
+latest = versions[0]
+dmg = f"{REPO}/releases/download/{latest}/OpenClipboard-{latest[1:]}-arm64.dmg"
+try:
+    with urllib.request.urlopen(urllib.request.Request(dmg, method="HEAD"), timeout=20) as response:
+        size = f"{int(response.headers['Content-Length']) / 1e6:.1f}".replace(".", ",")
+except (urllib.error.URLError, TimeoutError) as error:
+    raise SystemExit(f"DMG {latest} belum bisa diunduh ({error}). Tunggu build rilisnya selesai, lalu ulangi.")
+
 entries = []
 for version in versions:
     year, month, day = dates[version].split("-")
@@ -75,7 +90,22 @@ for version in versions:
 page = PAGE.read_text(encoding="utf-8")
 before, rest = page.split(START)
 _, after = rest.split(END)
-PAGE.write_text(before + START + "\n" + "\n".join(entries) + "\n    " + END + after, encoding="utf-8")
-print(f"{len(versions)} rilis, terbaru {versions[0]}")
+pages = {
+    PAGE: before + START + "\n" + "\n".join(entries) + "\n    " + END + after,
+    HOME: HOME.read_text(encoding="utf-8"),
+}
+for path, text in pages.items():
+    text, links = re.subn(r'(<a [^>]*data-download href=")[^"]*', rf"\g<1>{dmg}", text)
+    if not links:
+        raise SystemExit(f"Tombol unduh tidak ditemukan di {path}")
+    pages[path] = text
+pages[HOME], labels = re.subn(
+    r"(<span data-release>)[^<]*", rf"\g<1>di versi {latest[1:]} ({size} MB)", pages[HOME]
+)
+if labels != 1:
+    raise SystemExit(f"Label versi tidak ditemukan di {HOME}")
+for path, text in pages.items():
+    path.write_text(text, encoding="utf-8")
+print(f"{len(versions)} rilis, terbaru {latest}, DMG {size} MB")
 for version in sorted(notes.keys() - dates.keys()):
     print(f"Dilewati, belum ada tag: {version}")

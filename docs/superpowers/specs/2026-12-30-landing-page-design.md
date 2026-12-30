@@ -21,7 +21,7 @@ Disetujui Ryan pada 30 Desember 2026.
 - Repo belum punya LICENSE. Tulis "kode bisa dilihat di GitHub", jangan "open source".
 - Semua klaim harus cocok dengan README atau kode aplikasi.
 
-**Gaya.** Warna dari wallpaper screenshot dan video promo, font sistem Apple, copy Bahasa Indonesia. Tidak ada font, skrip, atau analitik pihak ketiga. Satu permintaan ke GitHub API dipakai untuk mengambil tautan DMG terbaru, dengan halaman rilis sebagai cadangan.
+**Gaya.** Warna dari wallpaper screenshot dan video promo, font sistem Apple, copy Bahasa Indonesia. Tidak ada font, skrip, atau analitik pihak ketiga. Tautan DMG, versi, dan ukurannya ditulis ke halaman saat deploy, jadi pengunjung tidak memanggil GitHub API.
 
 **Halaman tambahan.**
 
