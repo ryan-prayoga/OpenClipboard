@@ -1,3 +1,6 @@
 /target/
 /dist/
 .DS_Store
+
+# Promo video and its source material, kept local
+/promo-video/
